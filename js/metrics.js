@@ -157,7 +157,7 @@ export function buildModel(raw, settings = DEFAULT_SETTINGS) {
   }
 
   // Fixed costs, pro-rated per day in EUR at the day's FX
-  const allDays = [...days.keys()].sort();
+  const allDays = [...days.keys(), ...(raw.since ? [raw.since] : []), ...(raw.mode === 'live' && raw.today ? [raw.today] : [])].sort();
   if (allDays.length) {
     for (const d of eachDay(allDays[0], allDays[allDays.length - 1])) {
       const f = F(d);

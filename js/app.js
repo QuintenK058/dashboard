@@ -2,6 +2,7 @@
 import { DEFAULT_SETTINGS, SUPPLIER_PRICES, PRESETS, rangeFor, prevRange, daysBetween, addDays, fmt, delta, zone } from './engine.js';
 import { buildModel, totals, computeMetrics, METRIC, series, waterfall, productTable, adTable, alerts } from './metrics.js';
 import { demoData } from './demo.js';
+import { loadLive } from './live.js';
 import { barsAndLine, roasBand, waterfallRows, esc } from './charts.js';
 import { renderPnl } from './pages/pnl.js';
 import { renderProducts } from './pages/products.js';
@@ -35,7 +36,7 @@ import { renderSettings } from './pages/settings.js';
 
   // ---------- state (one viewer's conveniences only) ----------
   const LS = 'ww.cc.state';
-  let state = { preset: 'last7', compare: true, currency: 'EUR', mode: 'real', custom: null };
+  let state = { preset: 'last7', compare: true, currency: 'EUR', mode: 'real', custom: null, source: 'demo' };
   try {
     Object.assign(state, JSON.parse(localStorage.getItem(LS) || '{}'));
   } catch {}
@@ -48,6 +49,8 @@ import { renderSettings } from './pages/settings.js';
   // ---------- data ----------
   // Settings = code defaults, overlaid by the owner's saved doc (db `config/settings`) once it loads.
   let stored = null;
+  const live = { raw: null, status: '', busy: false, mcp: undefined };
+  const demoFixed = demoData('UTC').fixedCosts;
   let settings;
   let raw;
   let model;
@@ -65,17 +68,42 @@ import { renderSettings } from './pages/settings.js';
       supplierExtra: stored?.supplierExtra || [],
     };
     settings.supplierPrices = [...SUPPLIER_PRICES, ...settings.supplierExtra];
-    if (!raw || raw.tz !== settings.timezone) {
+    settings.liveSince ||= '2026-11-26';
+    if (state.source === 'live' && live.raw) raw = live.raw;
+    else if (!raw || raw.mode !== 'demo' || raw.tz !== settings.timezone) {
       raw = demoData(settings.timezone);
       raw.tz = settings.timezone;
-      raw.defaultFixedCosts = raw.fixedCosts;
     }
-    settings.fixedCosts = stored?.fixedCosts || raw.defaultFixedCosts;
+    raw.defaultFixedCosts = demoFixed;
+    settings.fixedCosts = stored?.fixedCosts || (raw.mode === 'live' ? [] : raw.defaultFixedCosts);
     targets = stored?.targets && Object.keys(stored.targets).length ? stored.targets : raw.targets;
     model = buildModel(raw, settings);
     today = raw.today;
   }
   rebuild();
+
+  // ---------- live data through the viewer's connectors ----------
+  async function loadLiveData() {
+    if (live.busy) return;
+    live.busy = true;
+    live.status = 'Connecting…';
+    render();
+    if (live.mcp === undefined) live.mcp = window.claude?.use ? await window.claude.use('mcp').catch(() => null) : null;
+    if (!live.mcp) {
+      live.status = 'Live data needs the artifact open in Claude while signed in, with your Shopify and Revio connectors. Showing demo data.';
+      live.busy = false;
+      state.source = 'demo';
+      rebuild();
+      render();
+      return;
+    }
+    live.raw = await loadLive(live.mcp, { tz: settings.timezone, since: settings.liveSince, onProgress: (t) => { live.status = t; renderLiveBar(); } });
+    live.busy = false;
+    const bad = live.raw.sources.filter((x) => x.status === 'error');
+    live.status = bad.length ? bad.map((x) => x.name + ': ' + x.note).join(' · ') : 'Updated ' + live.raw.generatedAt.slice(11, 16) + ' UTC';
+    rebuild();
+    render();
+  }
 
   async function connectStore() {
     const db = window.claude?.use ? await window.claude.use('db').catch(() => null) : null;
@@ -120,6 +148,7 @@ import { renderSettings } from './pages/settings.js';
     }
   }
   connectStore();
+  if (state.source === 'live') setTimeout(loadLiveData, 0);
 
   const f = (v, unit, o = {}) => fmt(v, unit, { currency: state.currency, style: settings.numberStyle, ...o });
   const fm = (id, v) => f(v, METRIC[id]?.unit || 'num');
@@ -135,6 +164,8 @@ import { renderSettings } from './pages/settings.js';
     $('cmp').firstElementChild.setAttribute('aria-pressed', String(state.compare));
     for (const b of $('cur').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === state.currency));
     for (const b of $('mode').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === state.mode));
+    for (const b of $('src').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === state.source));
+    renderLiveBar();
     $('custom').classList.toggle('on', state.preset === 'custom');
     const r = currentRange();
     $('cFrom').value = r.from;
@@ -154,6 +185,36 @@ import { renderSettings } from './pages/settings.js';
     save();
     render();
   });
+  $('src').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || live.busy) return;
+    state.source = b.dataset.v;
+    save();
+    if (state.source === 'live') loadLiveData();
+    else {
+      rebuild();
+      render();
+    }
+  });
+  function renderLiveBar() {
+    const pill = $('dataPill');
+    const isLive = state.source === 'live' && raw.mode === 'live';
+    pill.textContent = live.busy ? 'Loading live…' : isLive ? 'Live data' : 'Demo data';
+    pill.className = 'pill' + (isLive ? (raw.sources.some((x) => x.status === 'error') ? ' err' : ' live') : '');
+    let bar = $('livebar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'livebar';
+      bar.className = 'livebar';
+      $('view').before(bar);
+    }
+    const show = state.source === 'live' || live.status;
+    bar.hidden = !show;
+    if (!show) return;
+    const txt = isLive ? `<b>Live</b> since ${esc(raw.since)} · ${esc(raw.orders.length)} WoodWhisk orders · ${esc(live.status)} <button class="linkbtn" id="reload">Refresh</button>` : esc(live.status);
+    bar.innerHTML = `<div class="wrap">${txt}</div>`;
+    bar.querySelector('#reload')?.addEventListener('click', () => loadLiveData());
+  }
   for (const [id, key] of [['cur', 'currency'], ['mode', 'mode']]) {
     $(id).addEventListener('click', (e) => {
       const b = e.target.closest('button');
@@ -267,7 +328,7 @@ import { renderSettings } from './pages/settings.js';
       kpiCard('netProfit', m, pm, { status: m.netProfit >= 0 ? 'good' : 'bad', ctx: 'after ' + esc(f(m.fixed, 'money')) + ' fixed costs' }),
       kpiCard('netMargin', m, pm, { status: m.netMargin == null ? '' : m.netMargin >= settings.targetMargin ? 'good' : m.netMargin >= 0 ? 'warn' : 'bad', ctx: 'target ' + Math.round(settings.targetMargin * 100) + '%' }),
       kpiCard('refundRate', m, pm, { status: m.refundRate > settings.alerts.refundRate7d ? 'bad' : '', ctx: 'alert above ' + settings.alerts.refundRate7d * 100 + '%' }),
-      kpiCard('cash', m, null, { label: 'Cash available', value: cashEur, unit: 'money', display: f(cashEur, 'money'), noCompare: true, formula: 'Whop available balance (pending and reserve excluded), converted at today’s rate', sources: ['Whop balance'], ctx: 'pending ' + esc(f(model.fx.convert(raw.whop.pendingUsd, 'USD', state.currency, today), 'money')) + ' · next payout ' + esc(raw.whop.nextPayout.date) }),
+      kpiCard('cash', m, null, { label: 'Cash available', value: cashEur, unit: 'money', display: f(cashEur, 'money'), noCompare: true, formula: 'Whop available balance (pending and reserve excluded), converted at today’s rate', sources: ['Whop balance'], ctx: 'pending ' + esc(f(model.fx.convert(raw.whop.pendingUsd, 'USD', state.currency, today), 'money')) + (raw.whop.nextPayout ? ' · next payout ' + esc(raw.whop.nextPayout.date) : '') }),
     ];
 
     // charts cover at least 14 days so a single day still has context
@@ -316,7 +377,7 @@ import { renderSettings } from './pages/settings.js';
           <p class="sub" style="margin-top:8px">Meta reports ad spend in EUR, so this table stays in EUR.</p></div>
       </section>
       <details class="foot"><summary>Data sources and definitions</summary>
-        <p>This preview runs on <b>demo data</b>: about 2,000 made-up orders over 180 days, shaped like your real Shopify, Meta and Whop data. Live connections replace it in a later phase. COGS uses your supplier table; Whop fees use your account’s rates (2.7% + 1.5% cross-border + 1% FX + US$0.30).</p>
+        ${raw.mode === 'live' ? `<p><b>Live data</b> from your connectors: Shopify orders since ${esc(raw.since)} (earlier orders belong to the previous store and are left out) and Revio checkouts.` : '<p>This preview runs on <b>demo data</b>: about 2,000 made-up orders over 180 days, shaped like your real Shopify, Meta and Whop data. Switch to <b>Live</b> at the top for your own.'} COGS uses your supplier table; Whop fees use your account’s rates (2.7% + 1.5% cross-border + 1% FX + US$0.30).</p>
         <div class="src">${raw.sources.map((s) => `<span>${esc(s.name)} · ${esc(s.status)}</span>`).join('')}</div>
         <p>FX today: 1 AUD = €${model.fx.audEur(today).toFixed(4)} · 1 USD = €${model.fx.usdEur(today).toFixed(4)}. Reporting day: ${esc(settings.timezone)}.</p>
       </details>

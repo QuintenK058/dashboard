@@ -12,7 +12,8 @@ Live preview: https://claude.ai/artifact/CkjLKdfwVsf324gvNxsnHg (private to the 
 - [x] Overview page
 - [x] P&L, Products, Ads (dark-blue theme)
 - [x] Funnel, Customers & LTV, Email/SMS/upsells, Cash, Operations, Goals, Settings (saved privately per artifact)
-- [ ] Live data through your Claude connectors (Shopify, Whop, Klaviyo, Revio, Meta via Adspirer)
+- [x] Live mode: Shopify orders (since the acacia launch, 2026-11-26) + Revio checkouts through your Claude connectors
+- [ ] Live Meta ads, Klaviyo flows, Whop payments (wired once each has real activity to check the data format against)
 
 ## Layout
 | Path | What |

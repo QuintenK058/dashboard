@@ -118,7 +118,7 @@ export function barsAndLine(fig, data, { labels, fmt, fmtAxis }) {
         const h = Math.max(0.5, Math.abs(y(v) - z));
         s += `<rect class="${cls}" x="${cx + off - bw / 2}" y="${top}" width="${bw}" height="${h}" rx="${Math.min(3, bw / 3)}"/>`;
       }
-      if (i % every === 0 || i === n - 1) s += `<text class="ax" x="${cx}" y="${H - 8}" text-anchor="middle">${shortDate(d.date)}</text>`;
+      if ((i % every === 0 && n - 1 - i >= every / 2) || i === n - 1) s += `<text class="ax" x="${cx}" y="${H - 8}" text-anchor="middle">${shortDate(d.date)}</text>`;
     });
     const pts = data.map((d, i) => `${xAt(i)},${y(d.line ?? 0)}`).join(' ');
     s += `<polyline class="l3" points="${pts}"/>`;
@@ -175,7 +175,7 @@ export function roasBand(fig, data, { ber, scale, fmt }) {
     s += line('mer', 'l1');
     const every = Math.ceil(n / (narrow ? 4 : 8));
     data.forEach((d, i) => {
-      if (i % every === 0 || i === n - 1) s += `<text class="ax" x="${xAt(i)}" y="${H - 8}" text-anchor="middle">${shortDate(d.date)}</text>`;
+      if ((i % every === 0 && n - 1 - i >= every / 2) || i === n - 1) s += `<text class="ax" x="${xAt(i)}" y="${H - 8}" text-anchor="${i === n - 1 && n > 1 ? 'end' : 'middle'}">${shortDate(d.date)}</text>`;
     });
     const last = data[n - 1];
     if (!narrow && last?.mer != null) s += `<circle class="d1" cx="${xAt(n - 1)}" cy="${y(last.mer)}" r="4"/>`;
