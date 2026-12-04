@@ -3,6 +3,9 @@ import { DEFAULT_SETTINGS, PRESETS, rangeFor, prevRange, daysBetween, addDays, f
 import { buildModel, totals, computeMetrics, METRIC, series, waterfall, productTable, adTable, alerts } from './metrics.js';
 import { demoData } from './demo.js';
 import { barsAndLine, roasBand, waterfallRows, esc } from './charts.js';
+import { renderPnl } from './pages/pnl.js';
+import { renderProducts } from './pages/products.js';
+import { renderAds } from './pages/ads.js';
 
 {
   const TABS = [
@@ -165,7 +168,7 @@ import { barsAndLine, roasBand, waterfallRows, esc } from './charts.js';
     const tt = computeMetrics(totals(model, { from: today, to: today }, state.currency), settings, state.mode);
     const al = alerts(model, today, state.mode);
     const z = zone(m.mer, m.ber, m.scaleRoas);
-    const zColor = { LOSING: '#ff8a7a', OPTIMIZE: '#f0b13d', SCALE: '#6ee08e' }[z] || '#f6efe6';
+    const zColor = { LOSING: '#ff6b7f', OPTIMIZE: '#ffc35a', SCALE: '#34e3a0' }[z] || '#e8efff';
     const profit = m.netProfit || 0;
 
     const cashEur = raw.whop ? model.fx.convert(raw.whop.balanceUsd, 'USD', state.currency, today) : null;
@@ -204,7 +207,7 @@ import { barsAndLine, roasBand, waterfallRows, esc } from './charts.js';
       <div>
         <h2>${profit >= 0 ? 'Profitable' : 'Losing money'} ${esc(rangeLabel())}: <span class="num" style="--vc:${zColor}">${profit >= 0 ? '+' : '−'}${esc(f(Math.abs(profit), 'money', { digits: 0 }))}</span></h2>
         <p class="h2b">MER ${esc(f(m.mer, 'x'))} vs BER ${esc(f(m.ber, 'x'))} → <span class="num" style="--vc:${zColor}">${ZONE_TXT[z]}</span></p>
-        <p>Today so far: net sales ${esc(f(tt.netSales, 'money'))} · ${tt.orders || 0} orders · ad spend ${esc(f(tt.adSpend, 'money'))} · net profit <span class="${tt.netProfit < 0 ? 'negv' : ''}" style="${tt.netProfit < 0 ? 'color:#ff8a7a' : ''}">${esc(f(tt.netProfit, 'money'))}</span></p>
+        <p>Today so far: net sales ${esc(f(tt.netSales, 'money'))} · ${tt.orders || 0} orders · ad spend ${esc(f(tt.adSpend, 'money'))} · net profit <span class="${tt.netProfit < 0 ? 'negv' : ''}" >${esc(f(tt.netProfit, 'money'))}</span></p>
         <div class="next">${nextAction(z, m, al)}</div>
       </div>
       ${ruler(m)}
@@ -273,7 +276,16 @@ import { barsAndLine, roasBand, waterfallRows, esc } from './charts.js';
       if (a.dataset.k === tab) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
+    const r = currentRange();
+    const view = $('view');
+    const ctx = {
+      model, raw, state, today, view, range: r, rangeLabel: rangeLabel(), f, fm,
+      set: (patch) => { Object.assign(state, patch); save(); render(); },
+    };
     if (tab === 'overview') overview();
+    else if (tab === 'pnl') renderPnl(ctx);
+    else if (tab === 'products') renderProducts(ctx);
+    else if (tab === 'ads') renderAds(ctx);
     else soon(tab);
   }
   window.addEventListener('hashchange', () => {

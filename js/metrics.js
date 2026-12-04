@@ -176,7 +176,7 @@ export function buildModel(raw, settings = DEFAULT_SETTINGS) {
 /* Totals for a range in the report currency                           */
 /* ------------------------------------------------------------------ */
 
-export function totals(model, { from, to }, currency = 'EUR') {
+export function totals(model, { from, to }, currency = 'EUR', refundBasis = 'refund') {
   const t = emptyFacts();
   t.days = 0;
   for (const d of eachDay(from, to)) {
@@ -187,6 +187,7 @@ export function totals(model, { from, to }, currency = 'EUR') {
     for (const m of MONEY) t[m] += f[m] * k;
     for (const c of COUNTS) t[c] += f[c];
   }
+  if (refundBasis === 'order') t.refunds = t.refundsByOrder; // cohort view: refunds on the order's date
   return t;
 }
 
@@ -452,3 +453,209 @@ export function alerts(model, today, mode = 'real') {
 }
 
 export { unitEconomics, feePct };
+
+/* ------------------------------------------------------------------ */
+/* P&L by day / week / month                                           */
+/* ------------------------------------------------------------------ */
+
+import { bucketKey, cogsForQty, priceRowFor, SUPPLIER_ITEMS, round2 } from './engine.js';
+
+export const PNL_COLUMNS = [
+  'orders', 'units', 'grossSales', 'protection', 'discounts', 'refunds', 'netSales', 'gst', 'netRevenue', 'cogs', 'fees',
+  'disputeFees', 'grossProfit', 'grossMargin', 'cm1', 'adSpend', 'cm2', 'cm2Pct', 'fixed', 'netProfit', 'netMargin',
+  'aov', 'roas', 'mer', 'ber', 'blendedCpa', 'beCpa',
+];
+
+export function pnlRows(model, range, gran, currency, mode, refundBasis = 'refund') {
+  const buckets = new Map();
+  for (const d of eachDay(range.from, range.to)) {
+    const k = bucketKey(d, gran);
+    if (!buckets.has(k)) buckets.set(k, { key: k, from: d, to: d });
+    buckets.get(k).to = d;
+  }
+  const rows = [...buckets.values()].map((b) => ({ ...b, m: computeMetrics(totals(model, b, currency, refundBasis), model.s, mode) }));
+  const total = computeMetrics(totals(model, range, currency, refundBasis), model.s, mode);
+  return { rows: rows.reverse(), total };
+}
+
+export function ordersBetween(model, from, to) {
+  return model.orders.filter((o) => o.date >= from && o.date <= to).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
+/* ------------------------------------------------------------------ */
+/* Unit economics per variant (scenario-driven)                        */
+/* ------------------------------------------------------------------ */
+
+// p: { audEur, usdEur, gstRegistered, discountPct, feePctTotal, fixedUsd, holderCostEur, prices:{variantId:aud}, date, targetMargin }
+export function unitTable(p, s = DEFAULT_SETTINGS) {
+  const table = s.supplierPrices || SUPPLIER_PRICES;
+  const catalog = s.catalog || CATALOG;
+  return catalog.map((v) => {
+    const priceAud = p.prices?.[v.id] ?? v.price;
+    const priceEur = priceAud * p.audEur;
+    const c = orderCogs([{ variantId: v.id, qty: 1 }], p.date, { table, catalog, holderCostEur: p.holderCostEur });
+    const common = { priceEur, cogsEur: c.total, targetMargin: p.targetMargin ?? s.targetMargin, killMult: s.killMult, testMult: s.testMult };
+    const pure = unitEconomics({ ...common, mode: 'pure' });
+    const real = unitEconomics({ ...common, mode: 'real', discountPct: p.discountPct, feePctTotal: p.feePctTotal, feeFixedEur: p.fixedUsd * p.usdEur, gstRegistered: p.gstRegistered });
+    const gm = div(priceEur / (p.gstRegistered ? 1.1 : 1) - c.total, priceEur / (p.gstRegistered ? 1.1 : 1));
+    return { ...v, priceAud, priceEur, cogs: c.total, missing: c.missing, pure, real, grossMarginPct: gm, verdict: productVerdict({ grossMarginPct: gm, beCpa: real.beCpa }, s) };
+  });
+}
+
+// What the 2nd / 3rd / 4th unit adds, per supplier item.
+export function multiUnitTable(p, s = DEFAULT_SETTINGS) {
+  const table = s.supplierPrices || SUPPLIER_PRICES;
+  const catalog = s.catalog || CATALOG;
+  const keys = [...new Set(catalog.map((v) => v.key))];
+  const out = [];
+  for (const key of keys) {
+    const row = priceRowFor(table, key, p.date);
+    const single = catalog.find((v) => v.key === key && v.pieces === 1);
+    if (!single) continue;
+    let prev = null;
+    const tiers = [];
+    for (let n = 1; n <= 4; n++) {
+      const tierVariant = catalog.find((v) => v.key === key && v.pieces === n);
+      const priceAud = tierVariant ? (p.prices?.[tierVariant.id] ?? tierVariant.price) : n * (p.prices?.[single.id] ?? single.price);
+      const rev = priceAud * p.audEur * (1 - p.discountPct);
+      let cogs = row ? cogsForQty(row.prices, n) : null;
+      if (cogs == null) cogs = key === 'HLD' ? n * p.holderCostEur : 0;
+      if (single.holder) cogs += n * p.holderCostEur;
+      const fee = rev * p.feePctTotal + p.fixedUsd * p.usdEur;
+      const gst = p.gstRegistered ? rev / 11 : 0;
+      const cm = rev - gst - cogs - fee;
+      const t = { n, priceAud, rev, cogs, cm, cmPct: div(cm, rev), ber: cm > 0 ? rev / cm : null, bundle: !!tierVariant && n > 1 };
+      t.addRev = prev ? rev - prev.rev : null;
+      t.addCogs = prev ? cogs - prev.cogs : null;
+      t.addCm = prev ? cm - prev.cm : null;
+      tiers.push(t);
+      prev = t;
+    }
+    out.push({ key, name: SUPPLIER_ITEMS[key], tiers });
+  }
+  return out;
+}
+
+export function scenarioDefaults(model, today) {
+  const s = model.s;
+  return {
+    audEur: round2(model.fx.audEur(today) * 10000) / 10000,
+    usdEur: model.fx.usdEur(today),
+    gstRegistered: s.gstRegistered,
+    discountPct: 0.1,
+    feePctTotal: feePct(s.fees),
+    fixedUsd: s.fees.fixedUsd + (s.fees.extraFixedUsd || 0),
+    holderCostEur: s.holderCostEur,
+    targetMargin: s.targetMargin,
+    prices: {},
+    date: today,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Ads: tree, product-level break-even, fatigue, naming breakdowns     */
+/* ------------------------------------------------------------------ */
+
+// Break-even for the product an ad sells (from its name), at the range's real discount rate.
+function keyBreakEven(model, key, t, mode, date) {
+  const s = model.s;
+  const v = (s.catalog || CATALOG).find((c) => c.key === key && c.pieces === 1);
+  if (!v) return null;
+  const discountPct = mode === 'real' ? div(t.discount, t.gross) || 0 : 0;
+  const c = orderCogs([{ variantId: v.id, qty: 1 }], date, { table: s.supplierPrices || SUPPLIER_PRICES, catalog: s.catalog || CATALOG, holderCostEur: s.holderCostEur });
+  return unitEconomics({
+    priceEur: v.price * model.fx.audEur(date), cogsEur: c.total, mode, discountPct, feePctTotal: feePct(s.fees),
+    feeFixedEur: (s.fees.fixedUsd + (s.fees.extraFixedUsd || 0)) * model.fx.usdEur(date), gstRegistered: s.gstRegistered, targetMargin: s.targetMargin,
+  });
+}
+
+const AD_SUMS = ['spend', 'impressions', 'reach', 'clicks', 'lpv', 'atc', 'ic', 'purchases', 'purchaseValue', 'v3s', 'thru'];
+function adMetrics(x) {
+  return {
+    roas: div(x.purchaseValue, x.spend), cpa: div(x.spend, x.purchases), cpm: div(x.spend * 1000, x.impressions), cpc: div(x.spend, x.clicks),
+    ctr: div(x.clicks, x.impressions), frequency: div(x.impressions, x.reach), hook: div(x.v3s, x.impressions), hold: div(x.thru, x.v3s),
+    costAtc: div(x.spend, x.atc), costIc: div(x.spend, x.ic),
+  };
+}
+
+export function adTree(model, range, mode) {
+  const s = model.s;
+  const t = totals(model, range);
+  const store = computeMetrics(t, s, mode);
+  const firstSeen = new Map();
+  for (const a of model.adRows) if (!firstSeen.has(a.adId) || a.date < firstSeen.get(a.adId)) firstSeen.set(a.adId, a.date);
+  const ads = new Map();
+  for (const a of model.adRows) {
+    if (a.date < range.from || a.date > range.to) continue;
+    if (!ads.has(a.adId)) ads.set(a.adId, { adId: a.adId, ad: a.ad, adsetId: a.adsetId, adset: a.adset, campaignId: a.campaignId, campaign: a.campaign, days: [], ...Object.fromEntries(AD_SUMS.map((k) => [k, 0])) });
+    const x = ads.get(a.adId);
+    for (const k of AD_SUMS) x[k] += a[k] || 0;
+    x.days.push(a);
+  }
+  const allByAd = new Map();
+  for (const a of model.adRows) {
+    if (!allByAd.has(a.adId)) allByAd.set(a.adId, []);
+    allByAd.get(a.adId).push(a);
+  }
+  const ctrOf = (rows) => div(sum(rows, (r) => r.clicks), sum(rows, (r) => r.impressions));
+  const beCache = new Map();
+  const be = (key) => {
+    if (!beCache.has(key)) beCache.set(key, keyBreakEven(model, key, t, mode, range.to));
+    return beCache.get(key);
+  };
+  const judge = (x, beCpa, ber, scaleRoas) => adVerdict({ spend: x.spend, purchases: x.purchases, roas: div(x.purchaseValue, x.spend), beCpa, ber, scaleRoas, killMult: s.killMult, testMult: s.testMult });
+
+  const adList = [...ads.values()].map((x) => {
+    const parsed = parseAdName(x.ad);
+    const u = parsed && be(parsed.product);
+    const beCpa = u?.beCpa ?? store.beCpa;
+    const ber = u?.ber ?? store.ber;
+    const scaleRoas = u?.scaleRoas ?? store.scaleRoas;
+    const life = allByAd.get(x.adId).sort((a, b) => (a.date < b.date ? -1 : 1));
+    const first3 = ctrOf(life.slice(0, 3));
+    const last3 = ctrOf(x.days.sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-3));
+    const m = adMetrics(x);
+    const flags = [];
+    if (m.frequency > s.alerts.fatigueFrequency) flags.push('Frequency ' + m.frequency.toFixed(1));
+    if (first3 && last3 != null && life.length > 6 && last3 < first3 * (1 - s.alerts.fatigueCtrDrop)) flags.push('CTR −' + Math.round((1 - last3 / first3) * 100) + '% vs first 3 days');
+    return { ...x, ...m, parsed, beCpa, ber, scaleRoas, beSource: u ? parsed.product : 'store', killLine: s.killMult * beCpa, testLine: s.testMult * beCpa, flags, ...judge(x, beCpa, ber, scaleRoas), firstSeen: firstSeen.get(x.adId) };
+  });
+
+  const group = (items, idKey, nameKey) => {
+    const g = new Map();
+    for (const a of items) {
+      if (!g.has(a[idKey])) g.set(a[idKey], { id: a[idKey], name: a[nameKey], children: [], ...Object.fromEntries(AD_SUMS.map((k) => [k, 0])) });
+      const x = g.get(a[idKey]);
+      for (const k of AD_SUMS) x[k] += a[k];
+      x.children.push(a);
+    }
+    return [...g.values()].map((x) => ({ ...x, ...adMetrics(x), ...judge(x, store.beCpa, store.ber, store.scaleRoas), killLine: s.killMult * store.beCpa, testLine: s.testMult * store.beCpa, children: x.children.sort((a, b) => b.spend - a.spend) })).sort((a, b) => b.spend - a.spend);
+  };
+  const sets = group(adList, 'adsetId', 'adset').map((st) => ({ ...st, campaignId: st.children[0].campaignId, campaign: st.children[0].campaign }));
+  const campaigns = group(sets.map((st) => ({ ...st, adsetId: st.id })), 'campaignId', 'campaign');
+  return { campaigns, ads: adList, store };
+}
+
+export function adBreakdown(ads, dim) {
+  const g = new Map();
+  for (const a of ads) {
+    const k = a.parsed ? a.parsed[dim] : '(unparsed name)';
+    if (!g.has(k)) g.set(k, { key: k, ads: 0, ...Object.fromEntries(AD_SUMS.map((x) => [x, 0])) });
+    const x = g.get(k);
+    x.ads++;
+    for (const s2 of AD_SUMS) x[s2] += a[s2];
+  }
+  return [...g.values()].map((x) => ({ ...x, ...adMetrics(x) })).sort((a, b) => b.spend - a.spend);
+}
+
+// Meta-reported vs Shopify (truth) for the range.
+export function metaVsShopify(model, range) {
+  const t = totals(model, range);
+  const metaOrders = model.orders.filter((o) => o.date >= range.from && o.date <= range.to && o.channel === 'meta');
+  const shopRev = sum(metaOrders, (o) => o.econ.revenueEur);
+  return {
+    metaPurchases: t.metaPurchases, metaValue: t.metaValue, spend: t.adSpend,
+    shopOrders: t.orders, shopMetaOrders: metaOrders.length, shopNetSales: t.gross + t.protection - t.discount - t.refunds, shopMetaRevenue: shopRev,
+    overAttribution: div(t.metaPurchases - metaOrders.length, metaOrders.length),
+  };
+}

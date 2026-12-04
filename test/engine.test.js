@@ -188,3 +188,38 @@ test('Model: one WELCOME10 7-piece order reproduces the acceptance numbers', () 
   const ta = totals(model, { from: '2026-12-01', to: '2026-12-01' }, 'AUD');
   assert.equal(round2(computeMetrics(ta, model.s).netSales), round2(119.95 * 0.9));
 });
+
+/* ---------------- Products & ads views ---------------- */
+import { unitTable, multiUnitTable, adTree } from '../js/metrics.js';
+
+test('unitTable reproduces the acceptance numbers for the 7-piece variant', () => {
+  const rows = unitTable({ audEur: AUDEUR, usdEur: USDEUR, gstRegistered: false, discountPct: 0.1, feePctTotal: 0.052, fixedUsd: 0.3, holderCostEur: 0, targetMargin: 0.2, prices: {}, date: '2026-12-01' });
+  const ut7 = rows.find((r) => r.id === 'v-ut7');
+  assert.equal(round2(ut7.pure.ber), 1.36);
+  assert.equal(round2(ut7.real.beCpa), 42.07);
+  assert.equal(round2(ut7.real.ber), 1.54);
+  assert.equal(round2(ut7.real.scaleRoas), 2.24);
+  assert.equal(ut7.verdict, 'GO');
+});
+
+test('multiUnitTable: 2nd unit adds price minus the supplier step', () => {
+  const p = { audEur: AUDEUR, usdEur: USDEUR, gstRegistered: false, discountPct: 0, feePctTotal: 0, fixedUsd: 0, holderCostEur: 0, prices: {}, date: '2026-12-01' };
+  const srv = multiUnitTable(p).find((m) => m.key === 'SRV');
+  // 2 sets A$59.95 vs 1 set A$32.95 -> +A$27.00 revenue; COGS 13.87 - 8.40 = +5.47
+  assert.equal(round2(srv.tiers[1].addRev), round2(27 * AUDEUR));
+  assert.equal(round2(srv.tiers[1].addCogs), 5.47);
+  assert.ok(srv.tiers[1].bundle);
+});
+
+test('adTree judges an ad against its own product break-even', () => {
+  const raw = {
+    fx: { '2026-12-01': { AUDEUR, USDEUR } },
+    orders: [{ id: '1', name: '#1', date: '2026-12-01', lines: [{ variantId: 'v-ut7', qty: 1, unitPrice: 119.95 }], discountAud: 0, refunds: [] }],
+    adInsights: [{ date: '2026-12-01', campaignId: 'c', campaign: 'C', adsetId: 's', adset: 'S', adId: 'a', ad: 'SRV_X_Y_STATIC_v1', spend: 40, purchases: 0, purchaseValue: 0, impressions: 1000, clicks: 10, lpv: 5, atc: 1, ic: 0 }],
+  };
+  const model = buildModel(raw, { fixedCosts: [] });
+  const t = adTree(model, { from: '2026-12-01', to: '2026-12-01' }, 'real');
+  const ad = t.ads[0];
+  assert.equal(ad.beSource, 'SRV'); // servers BE CPA ~€11 -> €40 spent with 0 purchases is a kill
+  assert.equal(ad.verdict, 'KILL');
+});

@@ -10,7 +10,8 @@ Live preview: https://claude.ai/artifact/CkjLKdfwVsf324gvNxsnHg (private to the 
 - [x] Metric engine + unit tests (incl. the 7-piece acceptance test)
 - [x] Demo data (180 days, deterministic)
 - [x] Overview page
-- [ ] P&L, Products, Ads, Funnel, Customers, Email/SMS/upsells, Cash, Ops, Goals, Settings
+- [x] P&L, Products, Ads (dark-blue theme)
+- [ ] Funnel, Customers, Email/SMS/upsells, Cash, Ops, Goals, Settings
 - [ ] Live data through your Claude connectors (Shopify, Whop, Klaviyo, Revio, Meta via Adspirer)
 
 ## Layout
@@ -21,6 +22,8 @@ Live preview: https://claude.ai/artifact/CkjLKdfwVsf324gvNxsnHg (private to the 
 | `js/demo.js` | Demo data in the same shape the live connectors will produce |
 | `js/charts.js` | SVG charts (render only, no business math) |
 | `js/app.js` | Page shell and Overview |
+| `js/pages/*.js` | P&L, Products, Ads pages |
+| `js/ui.js` | Escaping, export (CSV/XLSX), drawer |
 | `test/engine.test.js` | Unit tests (`npm test`, Node 20+, no dependencies) |
 | `docs/PLAN.md` | Build plan |
 
