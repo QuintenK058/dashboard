@@ -11,7 +11,7 @@ Live preview: https://claude.ai/artifact/CkjLKdfwVsf324gvNxsnHg (private to the 
 - [x] Demo data (180 days, deterministic)
 - [x] Overview page
 - [x] P&L, Products, Ads (dark-blue theme)
-- [ ] Funnel, Customers, Email/SMS/upsells, Cash, Ops, Goals, Settings
+- [x] Funnel, Customers & LTV, Email/SMS/upsells, Cash, Operations, Goals, Settings (saved privately per artifact)
 - [ ] Live data through your Claude connectors (Shopify, Whop, Klaviyo, Revio, Meta via Adspirer)
 
 ## Layout

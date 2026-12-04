@@ -217,4 +217,57 @@ export function waterfallRows(el, steps, fmt) {
   }).join('');
 }
 
+
+/**
+ * Up to 3 lines on one axis. series: [{key, label, cls:'l1'|'l2'|'l3'}]; data: [{date, [key]: v}]
+ * refs: [{value, label}] horizontal reference lines. xLabel(d) for non-date x values.
+ */
+export function lines(fig, data, { series, fmt, fmtAxis = fmt, refs = [], xLabel = (d) => shortDate(d.date), min0 = true }) {
+  const vals = data.flatMap((d) => series.map((s) => d[s.key])).concat(refs.map((r) => r.value)).filter((v) => v != null && isFinite(v));
+  const ticks = niceTicks(min0 ? Math.min(0, ...vals) : Math.min(...vals), Math.max(...(vals.length ? vals : [1])));
+  const n = data.length;
+  mount(fig, (W, H) => {
+    const narrow = W < 520;
+    const L = 52;
+    const R = 12;
+    const T = 10;
+    const B = 26;
+    const pw = W - L - R;
+    const ph = H - T - B;
+    const lo = ticks[0];
+    const hi = ticks[ticks.length - 1];
+    const y = (v) => T + ph - ((v - lo) / (hi - lo || 1)) * ph;
+    const xAt = (i) => L + (n === 1 ? pw / 2 : (pw * i) / (n - 1));
+    let s = '';
+    for (const t of ticks) {
+      s += `<line class="grid${t === 0 ? ' zero' : ''}" x1="${L}" x2="${L + pw}" y1="${y(t)}" y2="${y(t)}"/>`;
+      s += `<text class="ax" x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${esc(fmtAxis(t))}</text>`;
+    }
+    for (const r of refs) {
+      s += `<line class="ref" x1="${L}" x2="${L + pw}" y1="${y(r.value)}" y2="${y(r.value)}"/>`;
+      s += `<text class="lab" x="${L + 4}" y="${y(r.value) - 5}">${esc(r.label)}</text>`;
+    }
+    for (const se of series) {
+      const segs = [[]];
+      data.forEach((d, i) => {
+        if (d[se.key] == null) segs.push([]);
+        else segs[segs.length - 1].push(`${xAt(i)},${y(d[se.key])}`);
+      });
+      for (const g of segs) if (g.length) s += `<polyline class="${se.cls}" points="${g.join(' ')}"/>`;
+    }
+    const every = Math.ceil(n / (narrow ? 4 : 8));
+    data.forEach((d, i) => {
+      const show = (i % every === 0 && (i === n - 1 || n - 1 - i >= every / 2)) || i === n - 1;
+      if (show) s += `<text class="ax" x="${xAt(i)}" y="${H - 8}" text-anchor="${i === n - 1 && n > 1 ? 'end' : i === 0 ? 'start' : 'middle'}">${esc(xLabel(d))}</text>`;
+    });
+    return { svg: s, xAt, top: T, bottom: T + ph };
+  }, {
+    n,
+    hover: (i) => {
+      const d = data[i];
+      return `<b>${esc(xLabel(d))}</b>` + series.map((se) => `<span><i class="k ${se.cls.replace('l', 's')}"></i>${esc(se.label)} <em>${esc(fmt(d[se.key]))}</em></span>`).join('');
+    },
+  });
+}
+
 export { esc, shortDate };

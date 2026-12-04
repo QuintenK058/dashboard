@@ -1,11 +1,18 @@
 // App shell: global controls, routing, Overview page. Renders numbers; never computes them.
-import { DEFAULT_SETTINGS, PRESETS, rangeFor, prevRange, daysBetween, addDays, fmt, delta, zone } from './engine.js';
+import { DEFAULT_SETTINGS, SUPPLIER_PRICES, PRESETS, rangeFor, prevRange, daysBetween, addDays, fmt, delta, zone } from './engine.js';
 import { buildModel, totals, computeMetrics, METRIC, series, waterfall, productTable, adTable, alerts } from './metrics.js';
 import { demoData } from './demo.js';
 import { barsAndLine, roasBand, waterfallRows, esc } from './charts.js';
 import { renderPnl } from './pages/pnl.js';
 import { renderProducts } from './pages/products.js';
 import { renderAds } from './pages/ads.js';
+import { renderFunnel } from './pages/funnel.js';
+import { renderCustomers } from './pages/customers.js';
+import { renderOwned } from './pages/owned.js';
+import { renderCash } from './pages/cash.js';
+import { renderOps } from './pages/ops.js';
+import { renderGoals } from './pages/goals.js';
+import { renderSettings } from './pages/settings.js';
 
 {
   const TABS = [
@@ -39,11 +46,80 @@ import { renderAds } from './pages/ads.js';
   };
 
   // ---------- data ----------
-  const settings = { ...DEFAULT_SETTINGS };
-  const raw = demoData(settings.timezone);
-  settings.fixedCosts = raw.fixedCosts;
-  const model = buildModel(raw, settings);
-  const today = raw.today;
+  // Settings = code defaults, overlaid by the owner's saved doc (db `config/settings`) once it loads.
+  let stored = null;
+  let settings;
+  let raw;
+  let model;
+  let today;
+  let targets;
+  const store = { status: 'Loading saved settings…', canWrite: false, ref: null };
+  function rebuild() {
+    const r = stored?.rules || {};
+    settings = {
+      ...DEFAULT_SETTINGS, ...r,
+      fees: { ...DEFAULT_SETTINGS.fees, ...(stored?.fees || {}) },
+      alerts: { ...DEFAULT_SETTINGS.alerts, ...(stored?.alerts || {}) },
+      fxBase: { ...DEFAULT_SETTINGS.fxBase, ...(stored?.fxBase || {}) },
+      fxOverrides: stored?.fxOverrides || {},
+      supplierExtra: stored?.supplierExtra || [],
+    };
+    settings.supplierPrices = [...SUPPLIER_PRICES, ...settings.supplierExtra];
+    if (!raw || raw.tz !== settings.timezone) {
+      raw = demoData(settings.timezone);
+      raw.tz = settings.timezone;
+      raw.defaultFixedCosts = raw.fixedCosts;
+    }
+    settings.fixedCosts = stored?.fixedCosts || raw.defaultFixedCosts;
+    targets = stored?.targets && Object.keys(stored.targets).length ? stored.targets : raw.targets;
+    model = buildModel(raw, settings);
+    today = raw.today;
+  }
+  rebuild();
+
+  async function connectStore() {
+    const db = window.claude?.use ? await window.claude.use('db').catch(() => null) : null;
+    if (!db) {
+      store.status = 'Saving is unavailable here (open the artifact in Claude while signed in). Using defaults.';
+      if ((location.hash || '').slice(1) === 'config') render();
+      return;
+    }
+    store.ref = db.doc('config/settings');
+    store.canWrite = true;
+    const timer = setTimeout(() => {
+      store.status = 'Saved settings can’t be reached yet; showing defaults.';
+      if ((location.hash || '').slice(1) === 'config') render();
+    }, 10000);
+    store.ref.onSnapshot((snap) => {
+      if (!snap.metadata.fromCache) clearTimeout(timer);
+      const d = snap.exists ? snap.data() : null;
+      const changed = JSON.stringify(d) !== JSON.stringify(stored);
+      stored = d ? JSON.parse(JSON.stringify(d)) : null;
+      store.status = d ? 'Saved ' + String(d.updatedAt || '').slice(0, 16).replace('T', ' ') + ' UTC' : 'Using defaults (nothing saved yet)';
+      if (changed) rebuild();
+      render();
+    }, (e) => {
+      clearTimeout(timer);
+      store.status = 'Saved settings unavailable (' + e.code + '); using defaults.';
+      if (e.code === 'revoked') store.canWrite = false;
+      render();
+    });
+  }
+  async function saveSettings(doc) {
+    if (!store.ref) return false;
+    try {
+      await store.ref.set(doc);
+      return true;
+    } catch (e) {
+      if (e?.code === 'invalid_argument') {
+        store.canWrite = false;
+        store.status = 'Only the owner can change settings.';
+      } else store.status = 'Not saved (' + (e?.code || 'error') + '). Try again.';
+      render();
+      return false;
+    }
+  }
+  connectStore();
 
   const f = (v, unit, o = {}) => fmt(v, unit, { currency: state.currency, style: settings.numberStyle, ...o });
   const fm = (id, v) => f(v, METRIC[id]?.unit || 'num');
@@ -279,13 +355,20 @@ import { renderAds } from './pages/ads.js';
     const r = currentRange();
     const view = $('view');
     const ctx = {
-      model, raw, state, today, view, range: r, rangeLabel: rangeLabel(), f, fm,
+      model, raw, state, today, view, range: r, rangeLabel: rangeLabel(), f, fm, settings, targets, store, saveSettings,
       set: (patch) => { Object.assign(state, patch); save(); render(); },
     };
     if (tab === 'overview') overview();
     else if (tab === 'pnl') renderPnl(ctx);
     else if (tab === 'products') renderProducts(ctx);
     else if (tab === 'ads') renderAds(ctx);
+    else if (tab === 'funnel') renderFunnel(ctx);
+    else if (tab === 'customers') renderCustomers(ctx);
+    else if (tab === 'owned') renderOwned(ctx);
+    else if (tab === 'cash') renderCash(ctx);
+    else if (tab === 'ops') renderOps(ctx);
+    else if (tab === 'goals') renderGoals(ctx);
+    else if (tab === 'config') renderSettings(ctx);
     else soon(tab);
   }
   window.addEventListener('hashchange', () => {

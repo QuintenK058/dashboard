@@ -60,6 +60,15 @@ const STRUCTURE = [
   ] },
 ];
 
+// [flow, recipients(signups, orders), open rate, click rate, conversion per recipient, AOV A$]
+const KFLOWS = [
+  ['WW | 01 Welcome', (s) => s * 3.2, 0.52, 0.06, 0.012, 112],
+  ['WW | 02 Abandoned checkout', (s, o) => o * 1.6 + 4, 0.48, 0.09, 0.035, 128],
+  ['WW | 03 Browse abandonment', (s, o) => o * 2.2 + 6, 0.42, 0.05, 0.008, 104],
+  ['WW | 04 Post-purchase', (s, o) => o * 2.8, 0.58, 0.04, 0.006, 46],
+  ['WW | 05 Sunset', (s) => s * 0.9, 0.18, 0.01, 0.002, 98],
+];
+
 const FIRST = ['Olivia', 'Jack', 'Charlotte', 'Noah', 'Amelia', 'William', 'Isla', 'Oliver', 'Mia', 'Henry', 'Grace', 'Lucas', 'Chloe', 'Leo', 'Zoe'];
 const LAST = ['Smith', 'Nguyen', 'Brown', 'Wilson', 'Taylor', 'Johnson', 'White', 'Martin', 'Anderson', 'Thompson', 'Walker', 'Harris', 'Lee', 'Ryan'];
 
@@ -94,6 +103,7 @@ export function demoData(tz = 'Australia/Sydney', now = new Date()) {
   })));
 
   const orders = [];
+  const klaviyo = { signups: [], flows: [], campaigns: [] };
   const adInsights = [];
   const sessions = [];
   let orderNo = 1001;
@@ -209,11 +219,41 @@ export function demoData(tz = 'Australia/Sydney', now = new Date()) {
     // sessions (ShopifyQL shape) by device
     const cr = 0.021 + r() * 0.006;
     const totalSessions = Math.round(nOrders / cr) || Math.round(40 * frac);
-    for (const [device, share] of [['mobile', 0.8], ['desktop', 0.2]]) {
-      const s = Math.round(totalSessions * share);
-      sessions.push({ date: d, device, sessions: s, atc: Math.round(s * (0.075 + r() * 0.02)), checkout: Math.round(s * (0.04 + r() * 0.01)) });
+    for (const [device, share, q] of [['mobile', 0.8, 0.92], ['desktop', 0.2, 1.3]]) {
+      for (const [landing, ls, lq] of [['/products', 0.42, 1.1], ['/pages/ac1', 0.2, 1.15], ['/pages/ac2', 0.14, 0.95], ['/pages/ac3', 0.09, 0.8], ['/', 0.15, 0.85]]) {
+        const s = Math.round(totalSessions * share * ls);
+        const k2 = q * lq;
+        sessions.push({ date: d, device, landing, sessions: s, atc: Math.round(s * (0.075 + r() * 0.02) * k2), checkout: Math.round(s * (0.04 + r() * 0.01) * k2) });
+      }
+    }
+
+    // Klaviyo: pop-up signups, flows, campaigns (attributed revenue in AUD, Klaviyo's own attribution)
+    const signups = poisson(r, (18 + i * 0.35) * frac);
+    klaviyo.signups.push({ date: d, signups, unsubscribes: poisson(r, 1 + i * 0.02) });
+    for (const [flow, rec, or, cr2, conv, aov2] of KFLOWS) {
+      const recipients = Math.round(rec(signups, nOrders) * (0.9 + r() * 0.2));
+      const opens = Math.round(recipients * or * (0.9 + r() * 0.2));
+      const clicks = Math.round(recipients * cr2 * (0.85 + r() * 0.3));
+      const conversions = poisson(r, recipients * conv);
+      klaviyo.flows.push({ date: d, flow, recipients, opens, clicks, conversions, revenueAud: +(conversions * aov2 * (0.9 + r() * 0.2)).toFixed(2) });
+    }
+    if (dow === 2 || dow === 5) {
+      const recipients = Math.round(1200 + i * 40);
+      const conversions = poisson(r, recipients * 0.0016);
+      klaviyo.campaigns.push({ date: d, name: (dow === 2 ? 'Tue | ' : 'Fri | ') + ['Care tips', 'New: 10-piece set', 'Gift guide', 'Back in stock', 'Kitchen hacks', 'Weekend offer'][i % 6], recipients, opens: Math.round(recipients * (0.38 + r() * 0.1)), clicks: Math.round(recipients * (0.018 + r() * 0.01)), conversions, revenueAud: +(conversions * 118).toFixed(2) });
     }
   });
+
+  // Whop payouts: weekly on Mondays, 7-day pending hold (USD)
+  const payouts = [];
+  for (const d of eachDay(start, today)) {
+    if (new Date(d + 'T00:00:00Z').getUTCDay() !== 1 || d === start) continue;
+    const wkFrom = addDays(d, -14);
+    const wkTo = addDays(d, -8);
+    let usd = 0;
+    for (const o of orders) if (o.date >= wkFrom && o.date <= wkTo) usd += (o.lines.reduce((a, l) => a + l.qty * l.unitPrice, 0) + o.shippingAud - o.discountAud) * (fx[o.date].AUDEUR / fx[o.date].USDEUR) * 0.948 - 0.3;
+    if (usd > 0) payouts.push({ date: d, amountUsd: +usd.toFixed(2), status: d > addDays(today, -2) ? 'in transit' : 'paid', method: 'Bank (next day)' });
+  }
 
   const fixedCosts = [
     { name: 'Shopify Basic', category: 'Software', amount: 39, currency: 'USD', period: 'month', from: '2026-01-01' },
@@ -232,6 +272,8 @@ export function demoData(tz = 'Australia/Sydney', now = new Date()) {
 
   return {
     mode: 'demo', today, generatedAt: now.toISOString(), fx, orders, adInsights, sessions, fixedCosts, sources,
-    whop: { balanceUsd: 4210.55, pendingUsd: 6890.2, reserveUsd: 1200, nextPayout: { date: addDays(today, 3), amountUsd: 3980 }, requiredActions: [] },
+    klaviyo,
+    whop: { balanceUsd: 4210.55, pendingUsd: 6890.2, reserveUsd: 1200, nextPayout: { date: addDays(today, 3), amountUsd: 3980 }, payouts: payouts.reverse(), requiredActions: [] },
+    targets: { [today.slice(0, 7)]: { netSales: 36000, orders: 480, netProfit: 7500, mer: 2.6, roas: 1.9 } },
   };
 }

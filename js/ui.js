@@ -76,8 +76,8 @@ export function openDrawer(title, html) {
   document.getElementById('drawerBody').innerHTML = html;
   if (!d.open) d.showModal();
 }
-document.getElementById('drawerClose')?.addEventListener('click', () => document.getElementById('drawer').close());
-document.getElementById('drawer')?.addEventListener('click', (e) => {
+globalThis.document?.getElementById('drawerClose')?.addEventListener('click', () => document.getElementById('drawer').close());
+globalThis.document?.getElementById('drawer')?.addEventListener('click', (e) => {
   if (e.target.id === 'drawer') e.target.close();
 });
 
