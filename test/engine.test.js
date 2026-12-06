@@ -192,8 +192,8 @@ test('Model: one WELCOME10 7-piece order reproduces the acceptance numbers', () 
 /* ---------------- Products & ads views ---------------- */
 import { unitTable, multiUnitTable, adTree } from '../js/metrics.js';
 
-test('unitTable reproduces the acceptance numbers for the 7-piece variant', () => {
-  const rows = unitTable({ audEur: AUDEUR, usdEur: USDEUR, gstRegistered: false, discountPct: 0.1, feePctTotal: 0.052, fixedUsd: 0.3, holderCostEur: 0, targetMargin: 0.2, prices: {}, date: '2026-12-01' });
+test('unitTable reproduces the acceptance numbers for the 7-piece variant (at the original A$119.95)', () => {
+  const rows = unitTable({ audEur: AUDEUR, usdEur: USDEUR, gstRegistered: false, discountPct: 0.1, feePctTotal: 0.052, fixedUsd: 0.3, holderCostEur: 0, targetMargin: 0.2, prices: { 'v-ut7': 119.95 }, date: '2026-12-01' });
   const ut7 = rows.find((r) => r.id === 'v-ut7');
   assert.equal(round2(ut7.pure.ber), 1.36);
   assert.equal(round2(ut7.real.beCpa), 42.07);

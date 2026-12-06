@@ -43,9 +43,9 @@ export const SUPPLIER_PRICES = [
 // Shopify variants -> supplier key × pieces per unit. Prices AUD incl. GST (seed only;
 // live prices always come from Shopify). holder: a free holder ships with each unit.
 export const CATALOG = [
-  { id: 'v-ut4', product: 'Utensil set 4-piece', variant: 'Default', key: 'UT4', pieces: 1, price: 69.95 },
-  { id: 'v-ut7', product: 'Utensil set 7-piece', variant: 'Default', key: 'UT7', pieces: 1, price: 119.95, holder: true },
-  { id: 'v-ut10', product: 'Utensil set 10-piece', variant: 'Default', key: 'UT10', pieces: 1, price: 159.95, holder: true },
+  { id: 'v-ut4', product: 'Utensil set 4-piece', variant: 'Default', key: 'UT4', pieces: 1, price: 99.95 },
+  { id: 'v-ut7', product: 'Utensil set 7-piece', variant: 'Default', key: 'UT7', pieces: 1, price: 149.95, holder: true },
+  { id: 'v-ut10', product: 'Utensil set 10-piece', variant: 'Default', key: 'UT10', pieces: 1, price: 199.95, holder: true },
   { id: 'v-bs', product: 'Salad bowl + servers', variant: 'Default', key: 'BS', pieces: 1, price: 84.95 },
   { id: 'v-bo', product: 'Salad bowl only', variant: 'Default', key: 'BO', pieces: 1, price: 74.95 },
   { id: 'v-srv1', product: 'Salad servers', variant: '1 set', key: 'SRV', pieces: 1, price: 32.95 },
