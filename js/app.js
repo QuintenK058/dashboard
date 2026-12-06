@@ -36,7 +36,7 @@ import { renderSettings } from './pages/settings.js';
 
   // ---------- state (one viewer's conveniences only) ----------
   const LS = 'ww.cc.state';
-  let state = { preset: 'last7', compare: true, currency: 'EUR', mode: 'real', custom: null, source: 'demo' };
+  let state = { preset: 'last7', compare: true, currency: 'EUR', mode: 'real', custom: null, source: 'live' };
   try {
     Object.assign(state, JSON.parse(localStorage.getItem(LS) || '{}'));
   } catch {}
