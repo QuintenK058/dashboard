@@ -1,5 +1,5 @@
 // Live data through the viewer's Claude connectors (no keys in the page).
-// Shopify = orders (source of truth), Revio = checkout funnel. Shapes below were checked
+// Shopify = orders (source of truth), Revio = checkout funnel, Meta (ads launcher connector) = ad spend. Shapes below were checked
 // against real responses on 2026-12-04. Meta, Klaviyo and Whop are reported as status only
 // until they have activity whose response shape can be checked.
 import { CATALOG, localDate, addDays } from './engine.js';
@@ -7,6 +7,7 @@ import { CATALOG, localDate, addDays } from './engine.js';
 export const SHOPIFY = 'Shopify';
 export const REVIO = 'Revio';
 export const REVIO_STORE = 'qk-handelsonderneming';
+export const META = 'Meta-ads-launcher MCP';
 
 const ORDERS_Q = `query($first:Int,$after:String,$q:String){ orders(first:$first, after:$after, sortKey:CREATED_AT, query:$q){
   pageInfo{hasNextPage endCursor}
@@ -95,6 +96,34 @@ export function normalizeOrder(n, tz, shopCurrency = 'AUD') {
   return { order, unmapped };
 }
 
+// Meta: the connector only returns totals for "the last N days" (ending on the ad account's today),
+// so day d = totals(window starting d) − totals(window starting d+1). Checked against real responses 2026-12-07.
+const METRIC_KEYS = ['spend', 'revenue', 'purchases', 'add_to_cart', 'checkouts'];
+function derived(x) {
+  const spend = num(x?.spend);
+  const impressions = x?.cpm ? (spend / x.cpm) * 1000 : 0;
+  const clicks = x?.cpc ? spend / x.cpc : x?.ctr ? (impressions * x.ctr) / 100 : 0;
+  return { spend, purchaseValue: num(x?.revenue), purchases: num(x?.purchases), atc: num(x?.add_to_cart), ic: num(x?.checkouts), impressions, clicks };
+}
+export function metaDailyRows(windows) {
+  // windows: [{since, campaigns:[...]}] for N = 1..k, any order
+  const byStart = [...windows].sort((a, b) => (a.since < b.since ? 1 : -1)); // newest start first
+  const rows = [];
+  let prev = new Map();
+  for (const w of byStart) {
+    const cur = new Map((w.campaigns || []).map((c) => [c.id, { c, v: derived(c) }]));
+    for (const [id, { c, v }] of cur) {
+      const pv = prev.get(id)?.v || {};
+      const d = Object.fromEntries(Object.keys(v).map((k) => [k, Math.max(0, v[k] - (pv[k] || 0))]));
+      if (d.spend > 0.004 || d.purchases > 0) {
+        rows.push({ date: w.since, campaignId: id, campaign: c.name, adsetId: id, adset: c.name, adId: id, ad: c.name, ...d, impressions: Math.round(d.impressions), clicks: Math.round(d.clicks), reach: 0, lpv: 0, v3s: 0, thru: 0 });
+      }
+    }
+    prev = cur;
+  }
+  return rows;
+}
+
 const errText = (e) => (e?.code ? e.code + (e.message ? ': ' + e.message : '') : String(e));
 
 // Loads everything; never throws. onProgress(text) for the status line.
@@ -144,8 +173,26 @@ export async function loadLive(mcp, { tz, since, onProgress = () => {} }) {
     sources.push({ name: 'Revio', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
   }
 
+  // Meta ad spend
+  let adInsights = [];
+  try {
+    const span = Math.min(90, Math.max(1, Math.round((Date.parse(today) - Date.parse(since)) / 86400000) + 2));
+    const windows = [];
+    for (let k = 1; k <= span; k++) {
+      onProgress('Loading Meta ad spend (' + k + '/' + span + ')…');
+      const r = (await mcp.callTool(META, 'get_performance', { days: k }, { cache: { staleTime: 600000, gcTime: 3600000 } })).payload;
+      if (!r?.period) throw { code: 'tool_error', message: 'unexpected response' };
+      windows.push({ since: r.period.since, campaigns: r.campaigns || [] });
+      if (r.period.since < since) break;
+    }
+    adInsights = metaDailyRows(windows).filter((x) => x.date >= since);
+    const total = adInsights.reduce((a, x) => a + x.spend, 0);
+    sources.push({ name: 'Meta Ads', status: 'ok', lastSync: now.toISOString(), note: `€${total.toFixed(2)} spend since ${since} (campaign level, EUR)` });
+  } catch (e) {
+    sources.push({ name: 'Meta Ads', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
+  }
+
   for (const [name, note] of [
-    ['Meta Ads', 'Connected via Adspirer; no delivery since the acacia launch. Ad data appears here once ads run.'],
     ['Whop', 'No payments yet. Payouts are blocked until identity verification and 2FA are done in Whop.'],
     ['Klaviyo', 'All 10 “WW |” flows are still drafts; flow reporting starts once they are live.'],
     ['Zobi', 'No connector; SMS upsells show through Shopify order lines.'],
@@ -154,7 +201,7 @@ export async function loadLive(mcp, { tz, since, onProgress = () => {} }) {
   ]) sources.push({ name, status: 'waiting', lastSync: now.toISOString(), note });
 
   return {
-    mode: 'live', today, generatedAt: now.toISOString(), since, fx: {}, orders, adInsights: [], sessions, fixedCosts: [], sources,
+    mode: 'live', today, generatedAt: now.toISOString(), since, fx: {}, orders, adInsights, sessions, fixedCosts: [], sources,
     klaviyo: { flows: [], campaigns: [], signups: [] },
     whop: { balanceUsd: null, pendingUsd: null, reserveUsd: null, nextPayout: null, payouts: [], requiredActions: ['Verify identity', 'Enable two-factor authentication'] },
     targets: {}, revio, unmapped: [...unmapped], skipped,

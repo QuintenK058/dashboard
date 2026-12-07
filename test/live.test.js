@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapVariant, normalizeOrder, loadLive } from '../js/live.js';
+import { mapVariant, normalizeOrder, loadLive, metaDailyRows } from '../js/live.js';
 import { buildModel } from '../js/metrics.js';
 import { DEFAULT_SETTINGS } from '../js/engine.js';
 import { funnel, customers, owned, cash, ops, goals } from '../js/views.js';
@@ -69,4 +69,17 @@ test('loadLive with one order, and a failing Shopify call is reported not thrown
   assert.ok(model.orders[0].econ.cogsEur > 0);
   const bad = await loadLive({ callTool: async () => { throw { code: 'needs_reauth', message: 'x' }; } }, { tz: 'UTC', since: '2026-11-26' });
   assert.equal(bad.sources.find((s) => s.name === 'Shopify').status, 'error');
+});
+
+test('metaDailyRows: daily spend from cumulative windows', () => {
+  const c = (spend) => [{ id: '1', name: 'C', spend, cpm: 9, cpc: 0.09, revenue: 0, purchases: 0 }];
+  const rows = metaDailyRows([
+    { since: '2026-12-08', campaigns: c(0.18) },
+    { since: '2026-12-07', campaigns: c(4.76) },
+    { since: '2026-12-06', campaigns: c(6.12) },
+    { since: '2026-12-05', campaigns: c(6.12) },
+  ]);
+  const byDate = Object.fromEntries(rows.map((r) => [r.date, +r.spend.toFixed(2)]));
+  assert.deepEqual(byDate, { '2026-12-08': 0.18, '2026-12-07': 4.58, '2026-12-06': 1.36 });
+  assert.equal(+rows.reduce((s, r) => s + r.spend, 0).toFixed(2), 6.12);
 });
