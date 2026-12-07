@@ -100,7 +100,9 @@ import { renderSettings } from './pages/settings.js';
     live.raw = await loadLive(live.mcp, { tz: settings.timezone, since: settings.liveSince, onProgress: (t) => { live.status = t; renderLiveBar(); } });
     live.busy = false;
     const bad = live.raw.sources.filter((x) => x.status === 'error');
-    live.status = bad.length ? bad.map((x) => x.name + ': ' + x.note).join(' · ') : 'Updated ' + live.raw.generatedAt.slice(11, 16) + ' UTC';
+    live.updatedAt = Date.now();
+    const at = new Date(live.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    live.status = (bad.length ? bad.map((x) => x.name + ': ' + x.note).join(' · ') + ' · ' : '') + 'Updated ' + at;
     rebuild();
     render();
   }
@@ -196,7 +198,24 @@ import { renderSettings } from './pages/settings.js';
       render();
     }
   });
+  // Refresh: drop cached connector results so every source is fetched fresh.
+  function refreshNow() {
+    if (live.busy) return;
+    try { live.mcp?.invalidate?.(); } catch {}
+    state.source = 'live';
+    loadLiveData();
+  }
+  $('refreshBtn').addEventListener('click', refreshNow);
+  const AUTO_MS = 15 * 60 * 1000;
+  const autoRefresh = () => { if (state.source === 'live' && !live.busy && document.visibilityState === 'visible' && Date.now() - (live.updatedAt || 0) >= AUTO_MS) refreshNow(); };
+  setInterval(autoRefresh, 60 * 1000);
+  document.addEventListener('visibilitychange', autoRefresh);
   function renderLiveBar() {
+    const rb = $('refreshBtn');
+    rb.hidden = false;
+    rb.disabled = !!live.busy;
+    rb.classList.toggle('busy', !!live.busy);
+    rb.querySelector('.rt').textContent = live.busy ? 'Updating…' : 'Refresh';
     const pill = $('dataPill');
     const isLive = state.source === 'live' && raw.mode === 'live';
     pill.textContent = live.busy ? 'Loading live…' : isLive ? 'Live data' : 'Demo data';
@@ -211,9 +230,8 @@ import { renderSettings } from './pages/settings.js';
     const show = state.source === 'live' || live.status;
     bar.hidden = !show;
     if (!show) return;
-    const txt = isLive ? `<b>Live</b> since ${esc(raw.since)} · ${esc(raw.orders.length)} WoodWhisk orders · ${esc(live.status)} <button class="linkbtn" id="reload">Refresh</button>` : esc(live.status);
+    const txt = isLive ? `<b>Live</b> since ${esc(raw.since)} · ${esc(raw.orders.length)} WoodWhisk orders · ${esc(live.status)}` : esc(live.status);
     bar.innerHTML = `<div class="wrap">${txt}</div>`;
-    bar.querySelector('#reload')?.addEventListener('click', () => loadLiveData());
   }
   for (const [id, key] of [['cur', 'currency'], ['mode', 'mode']]) {
     $(id).addEventListener('click', (e) => {
