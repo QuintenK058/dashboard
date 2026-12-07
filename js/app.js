@@ -206,7 +206,7 @@ import { renderSettings } from './pages/settings.js';
     loadLiveData();
   }
   $('refreshBtn').addEventListener('click', refreshNow);
-  const AUTO_MS = 15 * 60 * 1000;
+  const AUTO_MS = 10 * 60 * 1000;
   const autoRefresh = () => { if (state.source === 'live' && !live.busy && document.visibilityState === 'visible' && Date.now() - (live.updatedAt || 0) >= AUTO_MS) refreshNow(); };
   setInterval(autoRefresh, 60 * 1000);
   document.addEventListener('visibilitychange', autoRefresh);
