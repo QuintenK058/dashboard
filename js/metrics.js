@@ -56,7 +56,7 @@ export function buildModel(raw, settings = DEFAULT_SETTINGS) {
     const econ = {
       id: o.id, name: o.name, date: d, paidAud, listEur: listAud * r,
       revenueEur: paidAud * r, discountEur: (o.discountAud || 0) * r, protectionEur: (o.shippingAud || 0) * r,
-      cogsEur: o.cancelled ? 0 : c.total, feeEur: fee, units, missing: c.missing,
+      cogsEur: o.cancelled ? 0 : o.cogsOverrideEur ?? c.total, cogsSource: o.cogsOverrideEur != null ? 'shipbee' : 'table', feeEur: fee, units, missing: c.missing,
       gstEur: gstIncluded(paidAud, s.gstRegistered) * r,
     };
     econ.cm1 = econ.revenueEur - econ.gstEur - econ.cogsEur - econ.feeEur;
@@ -658,4 +658,30 @@ export function metaVsShopify(model, range) {
     shopOrders: t.orders, shopMetaOrders: metaOrders.length, shopNetSales: t.gross + t.protection - t.discount - t.refunds, shopMetaRevenue: shopRev,
     overAttribution: div(t.metaPurchases - metaOrders.length, metaOrders.length),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Unit economics per ShipBee delivery zone (AU1–AU4)                  */
+/* ------------------------------------------------------------------ */
+
+export const ZONES = ['AU1', 'AU2', 'AU3', 'AU4'];
+
+// zones: { key: { AU1: [1 unit, 2, 3, 4], … } } in EUR (from ShipBee). A 7/10-piece set ships with the free holder,
+// which ShipBee charges as its own line at the 1-unit price.
+export function zoneUnitTable(p, zones, s = DEFAULT_SETTINGS) {
+  const catalog = s.catalog || CATALOG;
+  const cost = (key, z, n) => zones?.[key]?.[z]?.[n - 1] ?? null;
+  return catalog.map((v) => {
+    const priceAud = p.prices?.[v.id] ?? v.price;
+    const priceEur = priceAud * p.audEur;
+    const byZone = {};
+    for (const z of ZONES) {
+      let c = cost(v.key, z, v.pieces);
+      if (c != null && v.holder) { const h = cost('HLD', z, 1); c = h == null ? null : c + h; }
+      byZone[z] = c == null ? null : { cogs: c, ...unitEconomics({ priceEur, cogsEur: c, mode: 'real', discountPct: p.discountPct, feePctTotal: p.feePctTotal, feeFixedEur: p.fixedUsd * p.usdEur, gstRegistered: p.gstRegistered, targetMargin: p.targetMargin ?? s.targetMargin, killMult: s.killMult, testMult: s.testMult }) };
+    }
+    const known = ZONES.map((z) => byZone[z]).filter(Boolean);
+    const worst = known.length ? known.reduce((a, b) => (b.beCpa < a.beCpa ? b : a)) : null;
+    return { ...v, priceAud, priceEur, byZone, spread: known.length > 1 ? Math.max(...known.map((x) => x.cogs)) - Math.min(...known.map((x) => x.cogs)) : null, worst };
+  });
 }

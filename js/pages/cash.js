@@ -34,9 +34,9 @@ export function renderCash(ctx) {
   </section>
   <section>
     <div class="bar-row"><h3 class="page-h" style="margin:0;flex:1">Cash flow per week</h3>${exportButtons('weekly')}</div>
-    <p class="sub">Money in = Whop ${wk.fromWhop ? 'payments after Whop fees and refunds' : 'net sales after fees (demo)'}. Payouts = Whop → bank. ShipBee = ${model.s.fulfilPerOrderEur > 0 ? esc(e(model.s.fulfilPerOrderEur)) + ' per order (Settings)' : 'supplier price per order until ShipBee is connected'}. Weeks run Monday–Sunday.</p>
+    <p class="sub">Money in = Whop ${wk.fromWhop ? 'payments after Whop fees and refunds' : 'net sales after fees (demo)'}. Payouts = Whop → bank. ShipBee = ${wk.shipbeeLive ? 'the actual ShipBee charge per order (live), estimated from the zone table for orders ShipBee has not charged yet' : model.s.fulfilPerOrderEur > 0 ? esc(e(model.s.fulfilPerOrderEur)) + ' per order (Settings)' : 'supplier price per order until ShipBee is connected'}. Weeks run Monday–Sunday.</p>
     <div class="kpis">
-      ${kpi('Spendable now', e(wk.spendable), { status: wk.spendable < 0 ? 'bad' : 'good', sub: 'bank ' + e(wk.bank) + ' + Whop ' + e(wk.whopEur) + ' − ShipBee owed ' + e(wk.payable) })}
+      ${kpi('Spendable now', e(wk.spendable), { status: wk.spendable < 0 ? 'bad' : 'good', sub: 'bank ' + e(wk.bank) + ' + Whop ' + e(wk.whopEur) + ' − ShipBee still to pay ' + e(wk.payable) + (wk.shipbeeLive ? ' (after ShipBee balance ' + e(wk.shipbeeBalanceEur) + ')' : '') })}
       ${kpi('Ad spend / day now', e(wk.adsPerDay), { sub: 'last 14 days' })}
       ${kpi('Max ad spend / day', e(wk.maxAdsPerDay), { status: head < 0 ? 'bad' : head < wk.adsPerDay * 0.25 ? 'warn' : 'good', sub: 'before cash runs out during the ' + wk.lag + '-day payout wait' })}
       ${kpi('Room to scale', (head >= 0 ? '+' : '') + e(head) + '/day', { status: head < 0 ? 'bad' : 'good', sub: head < 0 ? 'cut spend or add cash' : 'extra ad spend you can carry' })}

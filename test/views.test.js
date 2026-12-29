@@ -100,3 +100,16 @@ test('weekly: Whop money in, ads, ShipBee and scale headroom', async () => {
   assert.equal(+w.maxAdsPerDay.toFixed(2), +(370 / (7 * (1 + 30 / 140))).toFixed(2));
   assert.equal(+w.adsPerDay.toFixed(2), 10);
 });
+
+test('zoneUnitTable: 10-piece set in AU2 = set + free holder, real BE CPA', async () => {
+  const { zoneUnitTable } = await import('../js/metrics.js');
+  const zones = { UT10: { AU1: [23.19, 45.73, 64.78, 85.54], AU2: [26.89, 51.63, 73.43, 97.78] }, HLD: { AU1: [9.98], AU2: [10.53] } };
+  const p = { audEur: 0.6, usdEur: 0.86, discountPct: 0, feePctTotal: 0.052, fixedUsd: 0.3, gstRegistered: false, prices: {} };
+  const r = zoneUnitTable(p, zones).find((x) => x.id === 'v-ut10');
+  assert.equal(+r.byZone.AU2.cogs.toFixed(2), 37.42);
+  assert.equal(+r.byZone.AU1.cogs.toFixed(2), 33.17);
+  assert.equal(r.byZone.AU3, null);
+  const rev = 199.95 * 0.6;
+  assert.equal(+r.byZone.AU2.beCpa.toFixed(2), +(rev - 37.42 - (rev * 0.052 + 0.3 * 0.86)).toFixed(2));
+  assert.equal(+r.spread.toFixed(2), 4.25);
+});

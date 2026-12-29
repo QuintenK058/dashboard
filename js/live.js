@@ -12,6 +12,8 @@ export const KLAVIYO = 'Klaviyo';
 export const DRIVE = 'Google Drive';
 export const WHOP_STORE = 'biz_EIFPfY6SCmtFSr'; // WoodWhisk (AUD checkout)
 export const WHOP_ACCOUNTS = [['biz_EIFPfY6SCmtFSr', 'WoodWhisk'], ['biz_nQpbhZge6oZRY1', 'WoodWhisk (old CAD/EUR)']];
+export const SHIPBEE = 'Shipbee';
+export const SHIPBEE_STORE = 'WoodWhisk';
 export const DRIVE_FOLDER = '1JMDECE2yfFsdaTBtxX21TQcaCrUs5poD'; // My Drive › WoodWhisk
 
 const ORDERS_Q = `query($first:Int,$after:String,$q:String){ orders(first:$first, after:$after, sortKey:CREATED_AT, query:$q){
@@ -196,6 +198,62 @@ export async function loadWhop(mcp, { tz, since }) {
   };
 }
 
+// ShipBee product + variant title -> supplier key used by the catalogue
+export function shipbeeKey(title = '', variant = '') {
+  const t = (title + ' ' + (variant || '')).toLowerCase();
+  if (t.includes('utensil set')) return /10-piece/.test(t) ? 'UT10' : /7-piece/.test(t) ? 'UT7' : /4-piece/.test(t) ? 'UT4' : null;
+  if (t.includes('utensil holder')) return 'HLD';
+  if (t.includes('salad bowl')) return /servers only/.test(t) ? 'SRV' : /bowl only/.test(t) ? 'BO' : /bowl \+ servers/.test(t) ? 'BS' : null;
+  if (t.includes('salad servers')) return 'SRV';
+  if (t.includes('bowl (14')) return 'B14';
+  if (t.includes('cutting board')) return 'CB3';
+  if (t.includes('glass food')) return 'GLS';
+  if (t.includes('lunch box')) return /1400/.test(t) ? 'LBL' : /850/.test(t) ? 'LBS' : null;
+  if (t.includes('copper')) return 'COP';
+  return null;
+}
+// countries_price -> { AU1: [1 unit, 2, 3, 4], … } in EUR (ShipBee writes zones as AU1, AU2区, …)
+export function shipbeeZones(cp = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(cp)) {
+    const z = k.replace(/[^A-Z0-9]/g, '');
+    if (!/^AU[1-4]$/.test(z) || !v?.eur || out[z]) continue;
+    out[z] = [1, 2, 3, 4].map((n) => (v.eur[n] ?? v.eur[String(n)] ?? null));
+  }
+  return out;
+}
+
+export async function loadShipbee(mcp, { tz, since, today }) {
+  const orders = [];
+  for (let page = 1; page <= 10; page++) {
+    const r = obj((await mcp.callTool(SHIPBEE, 'shipbee_list_orders', { from: since, to: today, tz, limit: 200, held: 'all', page })).payload);
+    if (!r?.orders) throw { code: 'tool_error', message: 'unexpected shipbee_list_orders response' };
+    for (const o of r.orders) {
+      if ((o.store_display_name || o.store?.name) !== SHIPBEE_STORE) continue;
+      orders.push({
+        number: String(o.order_number), date: localDate(o.created_at, tz), costEur: (o.fulfillment_currency || 'EUR') === 'EUR' ? +o.fulfillment_amount || 0 : null,
+        currency: o.fulfillment_currency || 'EUR', status: o.status || '', held: !!o.is_held, carrier: o.carrier || '', tracking: o.tracking_number || '',
+        items: (o.items || []).map((i) => ({ name: i.name, qty: i.quantity, key: shipbeeKey(i.name, i.variant_title) })),
+      });
+    }
+    if (!r.has_more) break;
+  }
+  const zones = {};
+  for (const q of ['Acacia', 'Utensil Holder', 'Lunch Box', 'Glass Food', 'Copper']) {
+    const r = obj((await mcp.callTool(SHIPBEE, 'shipbee_list_products', { search: q, limit: 50 })).payload);
+    for (const p of r?.products || []) {
+      if (p.store?.display_name !== SHIPBEE_STORE) continue;
+      for (const v of p.variants || []) {
+        const key = shipbeeKey(p.title, v.title);
+        const z = shipbeeZones(v.countries_price);
+        if (key && Object.keys(z).length && !zones[key]) zones[key] = z;
+      }
+    }
+  }
+  const acct = obj((await mcp.callTool(SHIPBEE, 'shipbee_account_overview', {})).payload);
+  return { orders, zones, balance: acct?.balance ?? null, balanceCurrency: 'USD' };
+}
+
 export async function loadKlaviyo(mcp) {
   const r = obj((await mcp.callTool(KLAVIYO, 'get_flows', { fields_flow: ['name', 'status', 'trigger_type', 'updated'], page_size: 50, prompt_intent: 'Show email flow status on the store dashboard' })).payload);
   if (!r?.data) throw { code: 'tool_error', message: 'unexpected get_flows response' };
@@ -312,8 +370,23 @@ export async function loadLive(mcp, { tz, since, onProgress = () => {} }) {
     sources.push({ name: 'Google Drive', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
   }
 
+  // ShipBee: actual fulfilment charge per order, zone prices per product, balance
+  let shipbee = null;
+  try {
+    onProgress('Loading ShipBee costs and zone prices…');
+    shipbee = await loadShipbee(mcp, { tz, since, today });
+    const byNum = new Map(shipbee.orders.map((o) => [o.number, o]));
+    for (const o of orders) {
+      const sb = byNum.get(String(o.name).replace('#', ''));
+      if (sb && sb.costEur != null) o.cogsOverrideEur = sb.costEur;
+    }
+    const cost = shipbee.orders.reduce((a, o) => a + (o.costEur || 0), 0);
+    sources.push({ name: 'ShipBee', status: 'ok', lastSync: now.toISOString(), note: `${shipbee.orders.length} WoodWhisk orders, €${cost.toFixed(2)} fulfilment since ${since} · zone prices for ${Object.keys(shipbee.zones).length} items · balance US$${(shipbee.balance ?? 0).toFixed(2)}` });
+  } catch (e) {
+    sources.push({ name: 'ShipBee', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
+  }
+
   for (const [name, note] of [
-    ['ShipBee', 'Not connected yet: add the ShipBee connector in Claude. Until then fulfilment cost = supplier price table (Settings).'],
     ['Exposcale', 'Not connected yet: no Exposcale connector in Claude.'],
     ['FX (ECB)', 'No rate feed in the page yet: base rates from Settings, overridable per day.'],
   ]) sources.push({ name, status: 'waiting', lastSync: now.toISOString(), note });
@@ -321,7 +394,7 @@ export async function loadLive(mcp, { tz, since, onProgress = () => {} }) {
   return {
     mode: 'live', today, generatedAt: now.toISOString(), since, fx: {}, orders, adInsights, sessions, fixedCosts: [], sources,
     klaviyo: { flows: [], campaigns: [], signups: [], flowList: flows },
-    whop, drive,
+    whop, drive, shipbee,
     targets: {}, revio, unmapped: [...unmapped], skipped,
   };
 }

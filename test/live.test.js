@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapVariant, normalizeOrder, loadLive, metaDailyRows, normalizePayment, normalizePayout, obj, loadWhop } from '../js/live.js';
+import { mapVariant, normalizeOrder, loadLive, metaDailyRows, normalizePayment, normalizePayout, obj, loadWhop, shipbeeKey, shipbeeZones, loadShipbee } from '../js/live.js';
 import { buildModel } from '../js/metrics.js';
 import { DEFAULT_SETTINGS } from '../js/engine.js';
 import { funnel, customers, owned, cash, ops, goals } from '../js/views.js';
@@ -114,4 +114,33 @@ test('loadWhop: payments, AUD ledger and payouts from both accounts', async () =
   assert.equal(w.payouts[0].eur, 11.08);
   assert.deepEqual(w.requiredActions, ['Payments approval: pending']);
   assert.ok(calls.every(([s]) => s === 'Whop'));
+});
+
+test('ShipBee: titles map to supplier keys, zones parse (real 区 suffixes)', () => {
+  assert.equal(shipbeeKey('Small Leaf Acacia Wood Utensil Set', '10-Piece Set'), 'UT10');
+  assert.equal(shipbeeKey('Small Leaf Acacia Wood Utensil Set - 7-Piece Set', '7-Piece Set'), 'UT7');
+  assert.equal(shipbeeKey('Wooden Utensil Holder', null), 'HLD');
+  assert.equal(shipbeeKey('Acacia Wood Salad Bowl (24 cm)', 'Bowl + Servers'), 'BS');
+  assert.equal(shipbeeKey('Acacia Wood Salad Servers', '1 Set'), 'SRV');
+  assert.equal(shipbeeKey('Stainless Steel Lunch Box – Plastic-Free', '1400 mL'), 'LBL');
+  assert.equal(shipbeeKey('Arabella | Crew-Neck Jumper', 'Teal Blue / XL'), null);
+  const z = shipbeeZones({ CA: { eur: { 1: 1 } }, 'AU1区': { eur: { 1: 23.19, 2: 45.73, 3: 64.78, 4: 85.54 } }, 'AU2区': { eur: { 1: 26.89, 2: 51.63, 3: 73.43, 4: 97.78 } } });
+  assert.deepEqual(z, { AU1: [23.19, 45.73, 64.78, 85.54], AU2: [26.89, 51.63, 73.43, 97.78] });
+});
+
+test('loadShipbee: WoodWhisk orders only, zones from products, balance', async () => {
+  const mcp = { callTool: async (server, tool, input) => {
+    assert.equal(server, 'Shipbee');
+    if (tool === 'shipbee_list_orders') return { payload: { orders: [
+      { order_number: '1015', created_at: '2026-12-27T22:21:00+00:00', store_display_name: 'WoodWhisk', fulfillment_amount: 60.24, fulfillment_currency: 'EUR', status: 'logistics-transit', items: [{ name: 'Wooden Utensil Holder', quantity: 1 }] },
+      { order_number: '2001', created_at: '2026-12-27T10:00:00+00:00', store_display_name: 'Alira Boutique', fulfillment_amount: 9, fulfillment_currency: 'EUR' }], has_more: false } };
+    if (tool === 'shipbee_list_products') return { payload: { products: input.search === 'Acacia' ? [{ title: 'Small Leaf Acacia Wood Utensil Set', store: { display_name: 'WoodWhisk' }, variants: [{ title: '10-Piece Set', countries_price: { 'AU2区': { eur: { 1: 26.89, 2: 51.63, 3: 73.43, 4: 97.78 } } } }] }] : [] } };
+    if (tool === 'shipbee_account_overview') return { payload: { balance: 3.44 } };
+    throw { code: 'not_in_manifest' };
+  } };
+  const sb = await loadShipbee(mcp, { tz: 'Australia/Sydney', since: '2026-11-26', today: '2026-12-29' });
+  assert.equal(sb.orders.length, 1);
+  assert.deepEqual({ n: sb.orders[0].number, d: sb.orders[0].date, c: sb.orders[0].costEur }, { n: '1015', d: '2026-12-28', c: 60.24 });
+  assert.deepEqual(sb.zones.UT10.AU2, [26.89, 51.63, 73.43, 97.78]);
+  assert.equal(sb.balance, 3.44);
 });

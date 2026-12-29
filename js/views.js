@@ -145,7 +145,7 @@ export function cash(model, today, range) {
   const w = model.raw.whop || {};
   const wc = w.currency || 'USD';
   const toEur = (v, cur = wc, d = today) => (v == null ? null : model.fx.convert(v, cur, 'EUR', d));
-  const unfulfilled = model.orders.filter((o) => !o.cancelled && !o.fulfilledAt);
+  const unfulfilled = model.orders.filter((o) => !o.cancelled && !o.fulfilledAt && o.econ.cogsSource !== 'shipbee');
   const payable = sum(unfulfilled, (o) => o.econ.cogsEur);
   const t = totals(model, range);
   const refunds = model.orders.flatMap((o) => (o.refunds || []).map((r) => ({ ...r, order: o.name, eur: r.amountAud * model.fx.audEur(r.date) }))).filter((r) => r.date >= range.from && r.date <= range.to).sort((a, b) => (a.date < b.date ? 1 : -1));
@@ -299,7 +299,8 @@ export function weekly(model, today, { weeks = 8 } = {}) {
     const r = at(o.date);
     if (!r) continue;
     r.orders++;
-    r.fulfil += s.fulfilPerOrderEur > 0 ? s.fulfilPerOrderEur : o.econ.cogsEur;
+    r.fulfil += o.econ.cogsSource === 'shipbee' || !(s.fulfilPerOrderEur > 0) ? o.econ.cogsEur : s.fulfilPerOrderEur;
+    if (o.econ.cogsSource === 'shipbee') r.actual = (r.actual || 0) + 1;
     if (!fromWhop) { r.salesIn += o.econ.revenueEur - o.econ.feeEur; r.salesGross += o.econ.revenueEur; }
   }
   for (const a of raw.adInsights || []) { const r = at(a.date); if (r) r.ads += a.spend || 0; }
@@ -320,11 +321,13 @@ export function weekly(model, today, { weeks = 8 } = {}) {
   const inR = (d) => d >= from14 && d <= to14;
   const ads14 = sum((raw.adInsights || []).filter((a) => inR(a.date)), (a) => a.spend || 0);
   const ord14 = model.orders.filter((o) => !o.cancelled && inR(o.date));
-  const fulfil14 = sum(ord14, (o) => (s.fulfilPerOrderEur > 0 ? s.fulfilPerOrderEur : o.econ.cogsEur));
+  const fulfil14 = sum(ord14, (o) => (o.econ.cogsSource === 'shipbee' || !(s.fulfilPerOrderEur > 0) ? o.econ.cogsEur : s.fulfilPerOrderEur));
   const in14 = fromWhop ? sum(w.payments.filter((p) => inR(p.date)), (p) => eur(p.net - (p.refunded || 0), p.currency, p.date)) : sum(ord14, (o) => o.econ.revenueEur - o.econ.feeEur);
   const whopEur = eur(w.balance, w.currency || 'USD', today) + eur(w.pending, w.currency || 'USD', today);
-  const unfulfilled = model.orders.filter((o) => !o.cancelled && !o.fulfilledAt);
-  const payable = sum(unfulfilled, (o) => (s.fulfilPerOrderEur > 0 ? s.fulfilPerOrderEur : o.econ.cogsEur));
+  // Still to pay ShipBee: orders it has not charged yet (no actual ShipBee cost), minus the ShipBee top-up balance.
+  const unfulfilled = model.orders.filter((o) => !o.cancelled && !o.fulfilledAt && o.econ.cogsSource !== 'shipbee');
+  const sbBal = raw.shipbee ? eur(raw.shipbee.balance, raw.shipbee.balanceCurrency || 'USD', today) : 0;
+  const payable = Math.max(0, sum(unfulfilled, (o) => (s.fulfilPerOrderEur > 0 ? s.fulfilPerOrderEur : o.econ.cogsEur)) - sbBal);
   const bank = +s.cashOnHandEur || 0;
   const lag = Math.max(1, +s.payoutLagDays || 7);
   const fulfilPerAd = ads14 > 0 ? fulfil14 / ads14 : 0; // ShipBee € per € of ad spend
@@ -335,7 +338,7 @@ export function weekly(model, today, { weeks = 8 } = {}) {
   const maxAdsPerDay = Math.max(0, spendable / (lag * (1 + fulfilPerAd)));
   const adsPerDay = ads14 / 14;
   return {
-    rows, fromWhop, lag, bank, whopEur, payable, spendable, fulfilPerAd, returnPerAd,
+    rows, fromWhop, lag, bank, whopEur, payable, spendable, shipbeeLive: !!raw.shipbee, shipbeeBalanceEur: sbBal, fulfilPerAd, returnPerAd,
     adsPerDay, maxAdsPerDay, headroomPerDay: maxAdsPerDay - adsPerDay,
     profitable: returnPerAd != null ? returnPerAd > 1 + fulfilPerAd : null,
     daysOfCash: adsPerDay + fulfil14 / 14 - in14 / 14 > 0 ? spendable / (adsPerDay + fulfil14 / 14 - in14 / 14) : null,
