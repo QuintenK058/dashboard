@@ -15,12 +15,13 @@ import { renderOps } from './pages/ops.js';
 import { renderGoals } from './pages/goals.js';
 import { renderSettings } from './pages/settings.js';
 import { renderBackend } from './pages/backend.js';
+import { renderInbox } from './pages/inbox.js';
 
 {
   const TABS = [
     ['overview', 'Overview'], ['pnl', 'P&L'], ['products', 'Products'], ['ads', 'Ads'], ['funnel', 'Funnel & CRO'],
     ['customers', 'Customers & LTV'], ['owned', 'Email, SMS & upsells'], ['cash', 'Cash & payments'], ['ops', 'Operations'],
-    ['goals', 'Goals & forecast'], ['backend', 'Back-end'], ['config', 'Settings'],
+    ['goals', 'Goals & forecast'], ['inbox', 'Inbox'], ['backend', 'Back-end'], ['config', 'Settings'],
   ];
   const SOON = {
     pnl: ['Day / week / month table with every revenue, cost and profit column', 'Totals row, sticky header', 'CSV / XLSX export', 'Drill-down from a day to its orders and ads', 'Refunds by refund date or by order date'],
@@ -448,6 +449,7 @@ import { renderBackend } from './pages/backend.js';
     else if (tab === 'cash') renderCash(ctx);
     else if (tab === 'ops') renderOps(ctx);
     else if (tab === 'goals') renderGoals(ctx);
+    else if (tab === 'inbox') renderInbox({ ...ctx, mcp: live.mcp });
     else if (tab === 'backend') renderBackend(ctx);
     else if (tab === 'config') renderSettings(ctx);
     else soon(tab);

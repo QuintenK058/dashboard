@@ -14,6 +14,10 @@ export const WHOP_STORE = 'biz_EIFPfY6SCmtFSr'; // WoodWhisk (AUD checkout)
 export const WHOP_ACCOUNTS = [['biz_EIFPfY6SCmtFSr', 'WoodWhisk'], ['biz_nQpbhZge6oZRY1', 'WoodWhisk (old CAD/EUR)']];
 export const SHIPBEE = 'Shipbee';
 export const SHIPBEE_STORE = 'WoodWhisk';
+export const GMAIL = 'Gmail';
+export const SHOP_EMAIL = 'info@woodwhisk.com';
+// WoodWhisk mail inside the connected (personal) Gmail: forwarded mail labelled WoodWhisk, or anything to/from info@.
+export const INBOX_Q = '(label:WoodWhisk OR to:info@woodwhisk.com OR deliveredto:info@woodwhisk.com OR from:info@woodwhisk.com) newer_than:30d -in:sent';
 export const DRIVE_FOLDER = '1JMDECE2yfFsdaTBtxX21TQcaCrUs5poD'; // My Drive › WoodWhisk
 
 const ORDERS_Q = `query($first:Int,$after:String,$q:String){ orders(first:$first, after:$after, sortKey:CREATED_AT, query:$q){
@@ -254,6 +258,31 @@ export async function loadShipbee(mcp, { tz, since, today }) {
   return { orders, zones, balance: acct?.balance ?? null, balanceCurrency: 'USD' };
 }
 
+const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+export const decodeEntities = (t = '') => String(t).replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, e) => (e[0] === '#' ? String.fromCodePoint(parseInt(e.slice(e[1] === 'x' || e[1] === 'X' ? 2 : 1), e[1] === 'x' || e[1] === 'X' ? 16 : 10) || 32) : ENT[e.toLowerCase()] ?? m)).replace(/[\u034f\u200c\u200b]+/g, '').replace(/\s+/g, ' ').trim();
+const SYSTEM = /no-?reply|noreply|notification|mailer|bounce|shopify|whop|shipbee|facebook|meta|klaviyo|google|revio|stripe|paypal|slack/i;
+export function mailKind(from = '', subject = '') {
+  if (from.toLowerCase() === SHOP_EMAIL && /order #?\d+/i.test(subject)) return 'order';
+  if (from.toLowerCase() === SHOP_EMAIL) return 'shop';
+  return SYSTEM.test(from) ? 'system' : 'customer';
+}
+export function normalizeThread(t) {
+  const last = (t.messages || [])[t.messages.length - 1] || {};
+  const from = last.sender || '';
+  const name = (last.addressDisplayNames || []).find((a) => a.emailAddress === from)?.displayName || from;
+  const subject = decodeEntities(last.subject || '');
+  return {
+    id: t.id, subject, snippet: decodeEntities(last.snippet || ''), from, fromName: decodeEntities(name), date: last.date || '',
+    unread: (last.labelIds || []).includes('UNREAD'), count: t.messageCount || (t.messages || []).length, url: t.viewUrl || last.viewUrl || '',
+    kind: mailKind(from, subject),
+  };
+}
+export async function loadInbox(mcp) {
+  const r = obj((await mcp.callTool(GMAIL, 'search_threads', { query: INBOX_Q, pageSize: 50, view: 'THREAD_VIEW_SUMMARY' })).payload);
+  if (!r) throw { code: 'tool_error', message: 'unexpected search_threads response' };
+  return (r.threads || []).map(normalizeThread).sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
 export async function loadKlaviyo(mcp) {
   const r = obj((await mcp.callTool(KLAVIYO, 'get_flows', { fields_flow: ['name', 'status', 'trigger_type', 'updated'], page_size: 50, prompt_intent: 'Show email flow status on the store dashboard' })).payload);
   if (!r?.data) throw { code: 'tool_error', message: 'unexpected get_flows response' };
@@ -386,6 +415,17 @@ export async function loadLive(mcp, { tz, since, onProgress = () => {} }) {
     sources.push({ name: 'ShipBee', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
   }
 
+  // Gmail: WoodWhisk mail (read + drafts only; sending happens in Gmail)
+  let inbox = [];
+  try {
+    onProgress('Loading WoodWhisk mail…');
+    inbox = await loadInbox(mcp);
+    const open = inbox.filter((m) => m.kind === 'customer' && m.from.toLowerCase() !== SHOP_EMAIL).length;
+    sources.push({ name: 'Gmail', status: 'ok', lastSync: now.toISOString(), note: `${inbox.length} WoodWhisk threads (30 days) · ${open} from customers · replies are saved as drafts` });
+  } catch (e) {
+    sources.push({ name: 'Gmail', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
+  }
+
   for (const [name, note] of [
     ['FX (ECB)', 'No rate feed in the page yet: base rates from Settings, overridable per day.'],
   ]) sources.push({ name, status: 'waiting', lastSync: now.toISOString(), note });
@@ -393,7 +433,7 @@ export async function loadLive(mcp, { tz, since, onProgress = () => {} }) {
   return {
     mode: 'live', today, generatedAt: now.toISOString(), since, fx: {}, orders, adInsights, sessions, fixedCosts: [], sources,
     klaviyo: { flows: [], campaigns: [], signups: [], flowList: flows },
-    whop, drive, shipbee,
+    whop, drive, shipbee, inbox,
     targets: {}, revio, unmapped: [...unmapped], skipped,
   };
 }

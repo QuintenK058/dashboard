@@ -144,3 +144,19 @@ test('loadShipbee: WoodWhisk orders only, zones from products, balance', async (
   assert.deepEqual(sb.zones.UT10.AU2, [26.89, 51.63, 73.43, 97.78]);
   assert.equal(sb.balance, 3.44);
 });
+
+test('Gmail: threads normalise, kinds, entity decoding', async () => {
+  const { normalizeThread, loadInbox } = await import('../js/live.js');
+  const t = normalizeThread({ id: 'a', messageCount: 2, viewUrl: 'https://mail.google.com/x', messages: [{ sender: 'jane@example.com', addressDisplayNames: [{ emailAddress: 'jane@example.com', displayName: 'Jane' }], subject: 'Where&#39;s my order?', snippet: 'Hi ͏ ͏ there', date: '2026-12-28T10:00:00Z', labelIds: ['UNREAD'] }] });
+  assert.deepEqual({ k: t.kind, s: t.subject, n: t.fromName, u: t.unread, sn: t.snippet }, { k: 'customer', s: "Where's my order?", n: 'Jane', u: true, sn: 'Hi there' });
+  const mcp = { callTool: async (server, tool, input) => { assert.equal(server, 'Gmail'); assert.equal(tool, 'search_threads'); assert.match(input.query, /info@woodwhisk\.com/); return { payload: { threads: [{ id: 'o', messages: [{ sender: 'info@woodwhisk.com', subject: '[WoodWhisk] Order #1015 placed by A', date: '2026-12-27T22:21:02Z' }] }, { id: 'w', messages: [{ sender: 'no-reply@businesses.whop.com', subject: 'x', date: '2026-12-28T14:13:59Z' }] }] } }; } };
+  const r = await loadInbox(mcp);
+  assert.deepEqual(r.map((x) => [x.id, x.kind]), [['w', 'system'], ['o', 'order']]);
+});
+
+test('inboxStats: waiting > 24 h counts customer threads only', async () => {
+  const { inboxStats } = await import('../js/pages/inbox.js');
+  const now = Date.parse('2026-12-29T12:00:00Z');
+  const s = inboxStats([{ kind: 'customer', from: 'a@x.com', date: '2026-12-27T12:00:00Z', unread: true }, { kind: 'customer', from: 'b@x.com', date: '2026-12-29T10:00:00Z' }, { kind: 'order', from: 'info@woodwhisk.com', date: '2026-12-20T00:00:00Z' }], now);
+  assert.deepEqual(s, { customer: 2, unread: 1, waiting24: 1, orders: 1, system: 0 });
+});
