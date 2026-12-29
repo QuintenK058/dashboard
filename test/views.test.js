@@ -74,3 +74,29 @@ test('settings doc round-trips through JSON', () => {
   const d = storedFrom({ ...DEFAULT_SETTINGS, supplierExtra: [], fixedCosts: [], targets: {}, fxOverrides: {} });
   assert.deepEqual(JSON.parse(JSON.stringify(d)).rules.targetMargin, 0.2);
 });
+
+test('weekly: Whop money in, ads, ShipBee and scale headroom', async () => {
+  const { weekly, weekStart } = await import('../js/views.js');
+  const today = '2026-12-29';
+  const fx = { convert: (v, cur) => (cur === 'AUD' ? v * 0.6 : v) };
+  const model = {
+    s: { fulfilPerOrderEur: 0, cashOnHandEur: 100, payoutLagDays: 7 }, fx,
+    orders: [{ date: '2026-12-27', econ: { cogsEur: 30, revenueEur: 120, feeEur: 6 }, fulfilledAt: null }],
+    raw: { adInsights: [{ date: '2026-12-27', spend: 70 }, { date: '2026-12-22', spend: 70 }],
+      whop: { currency: 'AUD', balance: 0, pending: 500, payments: [{ date: '2026-12-27', gross: 200, net: 190, refunded: 0, currency: 'AUD' }], payouts: [{ date: '2026-12-28', eur: 11.08 }] } },
+  };
+  assert.equal(weekStart('2027-01-03'), '2026-12-28');
+  const w = weekly(model, today, { weeks: 2 });
+  const last = w.rows[1], prev = w.rows[0];
+  assert.equal(prev.from, '2026-12-21');
+  assert.equal(+prev.salesIn.toFixed(2), 114); // 190 AUD × 0.6
+  assert.equal(prev.ads, 140);
+  assert.equal(prev.fulfil, 30);
+  assert.equal(+prev.net.toFixed(2), -56);
+  assert.equal(last.payouts, 11.08);
+  assert.ok(last.partial);
+  // spendable = 100 bank + 300 Whop − 30 owed = 370; ShipBee per ad € = 30/140; max/day = 370 / (7 × (1 + 30/140))
+  assert.equal(+w.spendable.toFixed(2), 370);
+  assert.equal(+w.maxAdsPerDay.toFixed(2), +(370 / (7 * (1 + 30 / 140))).toFixed(2));
+  assert.equal(+w.adsPerDay.toFixed(2), 10);
+});

@@ -143,7 +143,8 @@ export function owned(model, range) {
 export function cash(model, today, range) {
   const s = model.s;
   const w = model.raw.whop || {};
-  const usd = (v, d = today) => (v == null ? null : v * model.fx.usdEur(d));
+  const wc = w.currency || 'USD';
+  const toEur = (v, cur = wc, d = today) => (v == null ? null : model.fx.convert(v, cur, 'EUR', d));
   const unfulfilled = model.orders.filter((o) => !o.cancelled && !o.fulfilledAt);
   const payable = sum(unfulfilled, (o) => o.econ.cogsEur);
   const t = totals(model, range);
@@ -161,7 +162,7 @@ export function cash(model, today, range) {
     ads: t14.adSpend / 14,
     fixed: t14.fixed / 14,
   };
-  const start = usd(w.balanceUsd) + usd(w.pendingUsd) - payable;
+  const start = (toEur(w.balance) || 0) + (toEur(w.pending) || 0) - payable;
   let bal = start;
   const forecast = [];
   for (let i = 1; i <= 30; i++) {
@@ -176,10 +177,10 @@ export function cash(model, today, range) {
   const fxImpact = eurNet - audNet * s.fxBase.AUDEUR;
   const g12 = totals(model, { from: addDays(today, -364), to: today }, 'AUD');
   const gstTurnover = g12.gross + g12.protection - g12.discount - g12.refunds;
-  const payouts = (w.payouts || []).map((p) => ({ ...p, eur: usd(p.amountUsd, p.date) }));
+  const payouts = (w.payouts || []).map((p) => ({ ...p, eur: p.eur ?? toEur(p.amount, p.currency, p.date) }));
   // order → payout: weekly payout of orders 8–14 days old
   return {
-    balance: usd(w.balanceUsd), pending: usd(w.pendingUsd), reserve: usd(w.reserveUsd), nextPayout: w.nextPayout && { ...w.nextPayout, eur: usd(w.nextPayout.amountUsd) },
+    currency: wc, balance: toEur(w.balance), pending: toEur(w.pending), reserve: toEur(w.reserve), nextPayout: w.nextPayout && { ...w.nextPayout, eur: toEur(w.nextPayout.amount) },
     payouts, requiredActions: w.requiredActions || [], fees: t.fees, disputeFees: t.disputeFees, refunds, disputes,
     disputeWinRate: div(decided.filter((d) => d.status === 'won').length, decided.length),
     payable, unfulfilledCount: unfulfilled.length, forecast, perDay, start, end: bal,
@@ -261,3 +262,82 @@ export function whatIf({ cpa, aov, ordersPerDay, cmPct, fixedPerMonth, days = 30
 }
 
 export { round2 };
+
+/* ---------------- Weekly cash flow & scale headroom ---------------- */
+
+// Monday of the ISO week containing date d (YYYY-MM-DD)
+export function weekStart(d) {
+  const wd = (new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7;
+  return addDays(d, -wd);
+}
+
+// Per week (Mon–Sun): money in from Whop, payouts to the bank, Meta ad spend, ShipBee/fulfilment cost.
+// Scale headroom: how much ad spend per day the cash on hand can carry while sales money is still on its way.
+export function weekly(model, today, { weeks = 8 } = {}) {
+  const s = model.s;
+  const raw = model.raw;
+  const w = raw.whop || {};
+  const eur = (v, cur, d) => (v == null ? 0 : model.fx.convert(v, cur, 'EUR', d) || 0);
+  const first = weekStart(addDays(today, -7 * (weeks - 1)));
+  const rows = [];
+  for (let i = 0; i < weeks; i++) {
+    const from = addDays(first, 7 * i);
+    rows.push({ from, to: addDays(from, 6), salesIn: 0, salesGross: 0, payouts: 0, ads: 0, fulfil: 0, orders: 0 });
+  }
+  const at = (d) => rows.find((r) => d >= r.from && d <= r.to);
+  const fromWhop = Array.isArray(w.payments);
+  if (fromWhop) {
+    for (const p of w.payments) {
+      const r = at(p.date);
+      if (!r) continue;
+      r.salesIn += eur(p.net - (p.refunded || 0), p.currency, p.date);
+      r.salesGross += eur(p.gross, p.currency, p.date);
+    }
+  }
+  for (const o of model.orders) {
+    if (o.cancelled) continue;
+    const r = at(o.date);
+    if (!r) continue;
+    r.orders++;
+    r.fulfil += s.fulfilPerOrderEur > 0 ? s.fulfilPerOrderEur : o.econ.cogsEur;
+    if (!fromWhop) { r.salesIn += o.econ.revenueEur - o.econ.feeEur; r.salesGross += o.econ.revenueEur; }
+  }
+  for (const a of raw.adInsights || []) { const r = at(a.date); if (r) r.ads += a.spend || 0; }
+  for (const p of w.payouts || []) {
+    const r = at(p.date);
+    if (r) r.payouts += p.eur ?? eur(p.amount, p.currency, p.date);
+  }
+  let cum = 0;
+  for (const r of rows) {
+    r.net = r.salesIn - r.ads - r.fulfil;
+    cum += r.net;
+    r.cum = cum;
+    r.partial = r.to > today;
+  }
+
+  // Headroom from the last 14 complete days
+  const from14 = addDays(today, -14), to14 = addDays(today, -1);
+  const inR = (d) => d >= from14 && d <= to14;
+  const ads14 = sum((raw.adInsights || []).filter((a) => inR(a.date)), (a) => a.spend || 0);
+  const ord14 = model.orders.filter((o) => !o.cancelled && inR(o.date));
+  const fulfil14 = sum(ord14, (o) => (s.fulfilPerOrderEur > 0 ? s.fulfilPerOrderEur : o.econ.cogsEur));
+  const in14 = fromWhop ? sum(w.payments.filter((p) => inR(p.date)), (p) => eur(p.net - (p.refunded || 0), p.currency, p.date)) : sum(ord14, (o) => o.econ.revenueEur - o.econ.feeEur);
+  const whopEur = eur(w.balance, w.currency || 'USD', today) + eur(w.pending, w.currency || 'USD', today);
+  const unfulfilled = model.orders.filter((o) => !o.cancelled && !o.fulfilledAt);
+  const payable = sum(unfulfilled, (o) => (s.fulfilPerOrderEur > 0 ? s.fulfilPerOrderEur : o.econ.cogsEur));
+  const bank = +s.cashOnHandEur || 0;
+  const lag = Math.max(1, +s.payoutLagDays || 7);
+  const fulfilPerAd = ads14 > 0 ? fulfil14 / ads14 : 0; // ShipBee € per € of ad spend
+  const returnPerAd = ads14 > 0 ? in14 / ads14 : null; // money back per € of ad spend (after Whop fees)
+  // Spendable now: bank + Whop pending/balance (arrives within the lag) − what ShipBee is still owed.
+  const spendable = bank + whopEur - payable;
+  // Each € of ads also needs fulfilment cash before its own sales pay out, for `lag` days.
+  const maxAdsPerDay = Math.max(0, spendable / (lag * (1 + fulfilPerAd)));
+  const adsPerDay = ads14 / 14;
+  return {
+    rows, fromWhop, lag, bank, whopEur, payable, spendable, fulfilPerAd, returnPerAd,
+    adsPerDay, maxAdsPerDay, headroomPerDay: maxAdsPerDay - adsPerDay,
+    profitable: returnPerAd != null ? returnPerAd > 1 + fulfilPerAd : null,
+    daysOfCash: adsPerDay + fulfil14 / 14 - in14 / 14 > 0 ? spendable / (adsPerDay + fulfil14 / 14 - in14 / 14) : null,
+  };
+}

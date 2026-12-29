@@ -1,13 +1,18 @@
 // Live data through the viewer's Claude connectors (no keys in the page).
 // Shopify = orders (source of truth), Revio = checkout funnel, Meta (ads launcher connector) = ad spend. Shapes below were checked
-// against real responses on 2026-12-04. Meta, Klaviyo and Whop are reported as status only
-// until they have activity whose response shape can be checked.
+// against real responses on 2026-12-04; Whop, Klaviyo and Google Drive on 2026-12-29.
 import { CATALOG, localDate, addDays } from './engine.js';
 
 export const SHOPIFY = 'Shopify';
 export const REVIO = 'Revio';
 export const REVIO_STORE = 'qk-handelsonderneming';
 export const META = 'Meta-ads-launcher MCP';
+export const WHOP = 'Whop';
+export const KLAVIYO = 'Klaviyo';
+export const DRIVE = 'Google Drive';
+export const WHOP_STORE = 'biz_EIFPfY6SCmtFSr'; // WoodWhisk (AUD checkout)
+export const WHOP_ACCOUNTS = [['biz_EIFPfY6SCmtFSr', 'WoodWhisk'], ['biz_nQpbhZge6oZRY1', 'WoodWhisk (old CAD/EUR)']];
+export const DRIVE_FOLDER = '1JMDECE2yfFsdaTBtxX21TQcaCrUs5poD'; // My Drive › WoodWhisk
 
 const ORDERS_Q = `query($first:Int,$after:String,$q:String){ orders(first:$first, after:$after, sortKey:CREATED_AT, query:$q){
   pageInfo{hasNextPage endCursor}
@@ -124,6 +129,92 @@ export function metaDailyRows(windows) {
   return rows;
 }
 
+// Some connectors append a text note after the JSON; take the JSON part.
+export function obj(payload) {
+  if (payload == null || typeof payload === 'object') return payload;
+  const t = String(payload);
+  try { return JSON.parse(t); } catch {}
+  const end = t.lastIndexOf('}');
+  for (let i = end; i > 0; i = t.lastIndexOf('}', i - 1)) {
+    try { return JSON.parse(t.slice(0, i + 1)); } catch {}
+  }
+  return null;
+}
+const amt = (m) => (m == null ? 0 : typeof m === 'object' ? +m.amount || 0 : +m || 0);
+const uuid = () => (globalThis.crypto?.randomUUID ? crypto.randomUUID() : '7c1e2a90-4b3d-4f8e-9a11-' + Date.now().toString(16).padStart(12, '0').slice(-12));
+
+// Whop payment -> {date, gross, net, refunded, currency}
+export function normalizePayment(p, tz) {
+  if (p.status !== 'paid') return null;
+  return {
+    date: localDate(p.paid_at || p.created_at, tz), id: p.id, currency: (p.total?.currency || p.currency || 'aud').toUpperCase(),
+    gross: amt(p.total), net: p.amount_after_fees ? amt(p.amount_after_fees) : amt(p.total), refunded: amt(p.refunded_amount),
+  };
+}
+// Whop payout -> {date, amount, currency, eur, status, method, account}
+export function normalizePayout(p, tz, account) {
+  const dest = (p.destination_currency || '').toUpperCase();
+  return {
+    date: localDate(p.created_at, tz), id: p.id, amount: +p.amount || 0, currency: (p.currency || '').toUpperCase(),
+    eur: dest === 'EUR' ? +p.destination_amount || null : null, fee: +p.fee_amount || 0,
+    status: (p.status_detail || p.status || '').replace(/_/g, ' '), method: p.payout_method?.nickname || '', account,
+  };
+}
+
+export async function loadWhop(mcp, { tz, since }) {
+  const intent = 'WoodWhisk dashboard: weekly cash flow (Whop payments, balance and payouts)';
+  const intent_id = uuid();
+  const read = async (name, args) => obj((await mcp.callTool(WHOP, 'call_read_operation', { name, arguments: args, intent, intent_id })).payload);
+  const payments = [];
+  let after = null;
+  for (let page = 0; page < 20; page++) {
+    const r = obj((await mcp.callTool(WHOP, 'list_payments', {
+      intent, intent_id, account_id: WHOP_STORE, created_after: since + 'T00:00:00Z', first: 100, ...(after ? { after } : {}),
+      fields: ['created_at', 'paid_at', 'status', 'substatus', 'total', 'amount_after_fees', 'refunded_amount', 'currency'],
+    })).payload);
+    if (!r?.data) throw { code: 'tool_error', message: 'unexpected list_payments response' };
+    for (const p of r.data) { const x = normalizePayment(p, tz); if (x) payments.push(x); }
+    after = r.page_info?.has_next_page ? r.page_info.end_cursor : null;
+    if (!after) break;
+  }
+  const ledger = await read('get_ledger_account', { id: WHOP_STORE });
+  const bal = (ledger?.balances || []).find((b) => b.currency === 'aud') || ledger?.balances?.[0] || {};
+  const payouts = [];
+  for (const [id, label] of WHOP_ACCOUNTS) {
+    const r = await read('list_payouts', { account_id: id, first: 50, created_after: since + 'T00:00:00Z' });
+    for (const p of r?.data || []) payouts.push(normalizePayout(p, tz, label));
+  }
+  payouts.sort((a, b) => (a.date < b.date ? 1 : -1));
+  const ver = ledger?.payout_account_details?.latest_verification?.status;
+  const requiredActions = [];
+  if (ver && ver !== 'approved') requiredActions.push('Identity verification: ' + ver);
+  if (ledger?.payments_approval_status && ledger.payments_approval_status !== 'approved') requiredActions.push('Payments approval: ' + ledger.payments_approval_status);
+  return {
+    currency: (bal.currency || 'aud').toUpperCase(), balance: +bal.balance || 0, pending: +bal.pending_balance || 0, reserve: +bal.reserve_balance || 0,
+    settlementAt: ledger?.settlement_time_at || null, nextPayout: null, payouts, payments, requiredActions,
+    blocking: false,
+  };
+}
+
+export async function loadKlaviyo(mcp) {
+  const r = obj((await mcp.callTool(KLAVIYO, 'get_flows', { fields_flow: ['name', 'status', 'trigger_type', 'updated'], page_size: 50, prompt_intent: 'Show email flow status on the store dashboard' })).payload);
+  if (!r?.data) throw { code: 'tool_error', message: 'unexpected get_flows response' };
+  return r.data.map((f) => ({ id: f.id, name: f.attributes?.name || f.id, status: f.attributes?.status || '', trigger: f.attributes?.trigger_type || '', updated: (f.attributes?.updated || '').slice(0, 10) }));
+}
+
+export async function loadDrive(mcp) {
+  const files = [];
+  let pageToken = null;
+  for (let page = 0; page < 4; page++) {
+    const r = obj((await mcp.callTool(DRIVE, 'search_files', { query: `'${DRIVE_FOLDER}' in ancestors and trashed = false`, pageSize: 100, excludeContentSnippets: true, orderBy: 'modifiedTime desc', ...(pageToken ? { pageToken } : {}) })).payload);
+    if (!r) throw { code: 'tool_error', message: 'unexpected search_files response' };
+    for (const f of r.files || []) files.push({ id: f.id, title: f.title, mime: f.mimeType, modified: (f.modifiedTime || '').slice(0, 10), url: f.viewUrl, parent: f.parentId });
+    pageToken = r.nextPageToken || null;
+    if (!pageToken) break;
+  }
+  return files;
+}
+
 const errText = (e) => (e?.code ? e.code + (e.message ? ': ' + e.message : '') : String(e));
 
 // Loads everything; never throws. onProgress(text) for the status line.
@@ -192,18 +283,45 @@ export async function loadLive(mcp, { tz, since, onProgress = () => {} }) {
     sources.push({ name: 'Meta Ads', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
   }
 
+  // Whop: payments in, balance, payouts out
+  let whop = { currency: 'AUD', balance: null, pending: null, reserve: null, nextPayout: null, payouts: [], payments: [], requiredActions: [] };
+  try {
+    onProgress('Loading Whop payments and payouts…');
+    whop = await loadWhop(mcp, { tz, since });
+    const net = whop.payments.reduce((a, p) => a + p.net, 0);
+    sources.push({ name: 'Whop', status: 'ok', lastSync: now.toISOString(), note: `${whop.payments.length} paid payments (A$${net.toFixed(2)} after fees) · pending A$${(whop.pending || 0).toFixed(2)} · ${whop.payouts.length} payouts since ${since}` });
+  } catch (e) {
+    sources.push({ name: 'Whop', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
+  }
+
+  // Klaviyo flows (status), Google Drive back-end files
+  let flows = [];
+  try {
+    onProgress('Loading Klaviyo flows…');
+    flows = await loadKlaviyo(mcp);
+    sources.push({ name: 'Klaviyo', status: 'ok', lastSync: now.toISOString(), note: `${flows.filter((f) => f.status === 'live').length} of ${flows.length} flows live` });
+  } catch (e) {
+    sources.push({ name: 'Klaviyo', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
+  }
+  let drive = [];
+  try {
+    onProgress('Loading Google Drive files…');
+    drive = await loadDrive(mcp);
+    sources.push({ name: 'Google Drive', status: 'ok', lastSync: now.toISOString(), note: `${drive.length} items in WoodWhisk folder` });
+  } catch (e) {
+    sources.push({ name: 'Google Drive', status: 'error', lastSync: now.toISOString(), note: errText(e), code: e?.code });
+  }
+
   for (const [name, note] of [
-    ['Whop', 'No payments yet. Payouts are blocked until identity verification and 2FA are done in Whop.'],
-    ['Klaviyo', 'All 10 “WW |” flows are still drafts; flow reporting starts once they are live.'],
-    ['Zobi', 'No connector; SMS upsells show through Shopify order lines.'],
-    ['Parcel Panel', 'Tracking comes through Shopify fulfilments.'],
+    ['ShipBee', 'Not connected yet: add the ShipBee connector in Claude. Until then fulfilment cost = supplier price table (Settings).'],
+    ['Exposcale', 'Not connected yet: no Exposcale connector in Claude.'],
     ['FX (ECB)', 'No rate feed in the page yet: base rates from Settings, overridable per day.'],
   ]) sources.push({ name, status: 'waiting', lastSync: now.toISOString(), note });
 
   return {
     mode: 'live', today, generatedAt: now.toISOString(), since, fx: {}, orders, adInsights, sessions, fixedCosts: [], sources,
-    klaviyo: { flows: [], campaigns: [], signups: [] },
-    whop: { balanceUsd: null, pendingUsd: null, reserveUsd: null, nextPayout: null, payouts: [], requiredActions: ['Verify identity', 'Enable two-factor authentication'] },
+    klaviyo: { flows: [], campaigns: [], signups: [], flowList: flows },
+    whop, drive,
     targets: {}, revio, unmapped: [...unmapped], skipped,
   };
 }

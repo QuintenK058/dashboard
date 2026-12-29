@@ -252,7 +252,7 @@ export function demoData(tz = 'Australia/Sydney', now = new Date()) {
     const wkTo = addDays(d, -8);
     let usd = 0;
     for (const o of orders) if (o.date >= wkFrom && o.date <= wkTo) usd += (o.lines.reduce((a, l) => a + l.qty * l.unitPrice, 0) + o.shippingAud - o.discountAud) * (fx[o.date].AUDEUR / fx[o.date].USDEUR) * 0.948 - 0.3;
-    if (usd > 0) payouts.push({ date: d, amountUsd: +usd.toFixed(2), status: d > addDays(today, -2) ? 'in transit' : 'paid', method: 'Bank (next day)' });
+    if (usd > 0) payouts.push({ date: d, amount: +usd.toFixed(2), currency: 'USD', eur: null, status: d > addDays(today, -2) ? 'in transit' : 'paid', method: 'Bank (next day)' });
   }
 
   const fixedCosts = [
@@ -273,7 +273,7 @@ export function demoData(tz = 'Australia/Sydney', now = new Date()) {
   return {
     mode: 'demo', today, generatedAt: now.toISOString(), fx, orders, adInsights, sessions, fixedCosts, sources,
     klaviyo,
-    whop: { balanceUsd: 4210.55, pendingUsd: 6890.2, reserveUsd: 1200, nextPayout: { date: addDays(today, 3), amountUsd: 3980 }, payouts: payouts.reverse(), requiredActions: [] },
+    whop: { currency: 'USD', balance: 4210.55, pending: 6890.2, reserve: 1200, nextPayout: { date: addDays(today, 3), amount: 3980 }, payouts: payouts.reverse(), requiredActions: [] },
     targets: { [today.slice(0, 7)]: { netSales: 36000, orders: 480, netProfit: 7500, mer: 2.6, roas: 1.9 } },
   };
 }

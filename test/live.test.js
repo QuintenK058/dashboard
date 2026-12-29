@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapVariant, normalizeOrder, loadLive, metaDailyRows } from '../js/live.js';
+import { mapVariant, normalizeOrder, loadLive, metaDailyRows, normalizePayment, normalizePayout, obj, loadWhop } from '../js/live.js';
 import { buildModel } from '../js/metrics.js';
 import { DEFAULT_SETTINGS } from '../js/engine.js';
 import { funnel, customers, owned, cash, ops, goals } from '../js/views.js';
@@ -82,4 +82,36 @@ test('metaDailyRows: daily spend from cumulative windows', () => {
   const byDate = Object.fromEntries(rows.map((r) => [r.date, +r.spend.toFixed(2)]));
   assert.deepEqual(byDate, { '2026-12-08': 0.18, '2026-12-07': 4.58, '2026-12-06': 1.36 });
   assert.equal(+rows.reduce((s, r) => s + r.spend, 0).toFixed(2), 6.12);
+});
+
+test('obj: parses JSON with a trailing text note', () => {
+  assert.deepEqual(obj('{"data":[1]}67 fields omitted (a, b). Pass verbose: true'), { data: [1] });
+  assert.deepEqual(obj({ a: 1 }), { a: 1 });
+});
+
+test('Whop payment and payout normalisation (real shapes)', () => {
+  const p = normalizePayment({ status: 'paid', currency: 'aud', total: { currency: 'aud', amount: '349.90' }, amount_after_fees: { currency: 'aud', amount: '335.29' }, refunded_amount: { amount: '0.00' }, paid_at: '2026-12-27T22:06:10.600Z' }, 'Australia/Sydney');
+  assert.deepEqual({ date: p.date, gross: p.gross, net: p.net, currency: p.currency }, { date: '2026-12-28', gross: 349.9, net: 335.29, currency: 'AUD' });
+  assert.equal(normalizePayment({ status: 'open', total: { amount: '29.95' } }, 'Australia/Sydney'), null);
+  const o = normalizePayout({ amount: '82.42', currency: 'cad', destination_currency: 'eur', destination_amount: '52.42', status: 'processing', status_detail: 'in_transit', created_at: '2026-12-26T11:43:35+02:00', payout_method: { nickname: 'Revolut' } }, 'Australia/Sydney', 'X');
+  assert.deepEqual({ date: o.date, amount: o.amount, currency: o.currency, eur: o.eur, status: o.status }, { date: '2026-12-26', amount: 82.42, currency: 'CAD', eur: 52.42, status: 'in transit' });
+});
+
+test('loadWhop: payments, AUD ledger and payouts from both accounts', async () => {
+  const calls = [];
+  const mcp = { callTool: async (server, tool, input) => {
+    calls.push([server, tool, input.name || '']);
+    if (tool === 'list_payments') return { payload: JSON.stringify({ data: [{ status: 'paid', total: { currency: 'aud', amount: '100' }, amount_after_fees: { amount: '95' }, paid_at: '2026-12-27T01:00:00Z' }], page_info: { has_next_page: false } }) + '12 fields omitted' };
+    if (input.name === 'get_ledger_account') return { payload: { balances: [{ currency: 'aud', balance: 0, pending_balance: 560.45, reserve_balance: 0 }], payments_approval_status: 'pending', payout_account_details: { latest_verification: { status: 'approved' } } } };
+    if (input.name === 'list_payouts') return { payload: { data: input.arguments.account_id === 'biz_nQpbhZge6oZRY1' ? [{ amount: '12.08', currency: 'eur', destination_currency: 'eur', destination_amount: '11.08', created_at: '2026-12-28T14:36:04+02:00', status: 'processing' }] : [] } };
+    throw { code: 'not_in_manifest' };
+  } };
+  const w = await loadWhop(mcp, { tz: 'Australia/Sydney', since: '2026-11-26' });
+  assert.equal(w.currency, 'AUD');
+  assert.equal(w.pending, 560.45);
+  assert.equal(w.payments.length, 1);
+  assert.equal(w.payouts.length, 1);
+  assert.equal(w.payouts[0].eur, 11.08);
+  assert.deepEqual(w.requiredActions, ['Payments approval: pending']);
+  assert.ok(calls.every(([s]) => s === 'Whop'));
 });

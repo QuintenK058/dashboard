@@ -19,7 +19,7 @@ const put = (o, p, v) => {
 // The stored document: only what differs from the code defaults, plus the user's lists.
 export function storedFrom(d) {
   return {
-    rules: { targetMargin: d.targetMargin, killMult: d.killMult, testMult: d.testMult, minGrossMargin: d.minGrossMargin, minBeCpaEur: d.minBeCpaEur, holderCostEur: d.holderCostEur, gstRegistered: d.gstRegistered, gstThresholdAud: d.gstThresholdAud, gstAlertPct: d.gstAlertPct, timezone: d.timezone, numberStyle: d.numberStyle },
+    rules: { targetMargin: d.targetMargin, killMult: d.killMult, testMult: d.testMult, minGrossMargin: d.minGrossMargin, minBeCpaEur: d.minBeCpaEur, holderCostEur: d.holderCostEur, gstRegistered: d.gstRegistered, gstThresholdAud: d.gstThresholdAud, gstAlertPct: d.gstAlertPct, cashOnHandEur: d.cashOnHandEur, payoutLagDays: d.payoutLagDays, fulfilPerOrderEur: d.fulfilPerOrderEur, timezone: d.timezone, numberStyle: d.numberStyle },
     fees: d.fees, alerts: d.alerts, fxBase: d.fxBase, fxOverrides: d.fxOverrides || {},
     supplierExtra: d.supplierExtra || [], fixedCosts: d.fixedCosts || [], targets: d.targets || {},
     updatedAt: new Date().toISOString(),
@@ -51,6 +51,9 @@ export function renderSettings(ctx) {
   <section><div class="card"><h4>Decision rules</h4><div class="scen">
     ${field('targetMargin', 'Target net margin', 'pct', 'Scale ROAS is set where this margin is reached')}${field('killMult', 'Kill at × BE CPA with 0 purchases')}${field('testMult', 'Test budget × BE CPA')}
     ${field('minGrossMargin', 'Pre-launch kill below gross margin', 'pct')}${field('minBeCpaEur', 'Upsell-only below BE CPA (€)')}${field('holderCostEur', 'Holder cost (€) per 7/10-piece set', 'num', 'Free holder; 0 until the supplier confirms')}
+  </div></div></section>
+  <section><div class="card"><h4>Cash flow &amp; scaling</h4><p class="sub">Used for the weekly cash flow and scale headroom on Cash &amp; payments.</p><div class="scen">
+    ${field('cashOnHandEur', 'Bank balance outside Whop (€)', 'num', 'Money you can spend on ads today')}${field('payoutLagDays', 'Days until sales money is paid out', 'num', 'Whop settlement + bank transfer')}${field('fulfilPerOrderEur', 'ShipBee cost per order (€)', 'num', '0 = supplier price table, until ShipBee is connected')}
   </div></div></section>
   <section><div class="card"><h4>GST</h4><div class="scen">
     ${field('gstRegistered', 'Registered for GST (deduct 1/11 of sales)', 'bool')}${field('gstThresholdAud', 'Registration threshold (A$)')}${field('gstAlertPct', 'Alert at share of threshold', 'pct')}

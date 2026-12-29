@@ -14,12 +14,13 @@ import { renderCash } from './pages/cash.js';
 import { renderOps } from './pages/ops.js';
 import { renderGoals } from './pages/goals.js';
 import { renderSettings } from './pages/settings.js';
+import { renderBackend } from './pages/backend.js';
 
 {
   const TABS = [
     ['overview', 'Overview'], ['pnl', 'P&L'], ['products', 'Products'], ['ads', 'Ads'], ['funnel', 'Funnel & CRO'],
     ['customers', 'Customers & LTV'], ['owned', 'Email, SMS & upsells'], ['cash', 'Cash & payments'], ['ops', 'Operations'],
-    ['goals', 'Goals & forecast'], ['config', 'Settings'],
+    ['goals', 'Goals & forecast'], ['backend', 'Back-end'], ['config', 'Settings'],
   ];
   const SOON = {
     pnl: ['Day / week / month table with every revenue, cost and profit column', 'Totals row, sticky header', 'CSV / XLSX export', 'Drill-down from a day to its orders and ads', 'Refunds by refund date or by order date'],
@@ -326,7 +327,7 @@ import { renderSettings } from './pages/settings.js';
     const zColor = { LOSING: '#ff6b7f', OPTIMIZE: '#ffc35a', SCALE: '#34e3a0' }[z] || '#e8efff';
     const profit = m.netProfit || 0;
 
-    const cashEur = raw.whop ? model.fx.convert(raw.whop.balanceUsd, 'USD', state.currency, today) : null;
+    const cashEur = raw.whop ? model.fx.convert(raw.whop.balance, raw.whop.currency || 'USD', state.currency, today) : null;
     const cpaStatus = m.blendedCpa == null ? '' : m.blendedCpa <= m.scaleCpa ? 'good' : m.blendedCpa <= m.beCpa ? 'warn' : 'bad';
     const zs = (v) => ({ LOSING: 'bad', OPTIMIZE: 'warn', SCALE: 'good' })[zone(v, m.ber, m.scaleRoas)] || '';
     const cards = [
@@ -346,7 +347,7 @@ import { renderSettings } from './pages/settings.js';
       kpiCard('netProfit', m, pm, { status: m.netProfit >= 0 ? 'good' : 'bad', ctx: 'after ' + esc(f(m.fixed, 'money')) + ' fixed costs' }),
       kpiCard('netMargin', m, pm, { status: m.netMargin == null ? '' : m.netMargin >= settings.targetMargin ? 'good' : m.netMargin >= 0 ? 'warn' : 'bad', ctx: 'target ' + Math.round(settings.targetMargin * 100) + '%' }),
       kpiCard('refundRate', m, pm, { status: m.refundRate > settings.alerts.refundRate7d ? 'bad' : '', ctx: 'alert above ' + settings.alerts.refundRate7d * 100 + '%' }),
-      kpiCard('cash', m, null, { label: 'Cash available', value: cashEur, unit: 'money', display: f(cashEur, 'money'), noCompare: true, formula: 'Whop available balance (pending and reserve excluded), converted at today’s rate', sources: ['Whop balance'], ctx: 'pending ' + esc(f(model.fx.convert(raw.whop.pendingUsd, 'USD', state.currency, today), 'money')) + (raw.whop.nextPayout ? ' · next payout ' + esc(raw.whop.nextPayout.date) : '') }),
+      kpiCard('cash', m, null, { label: 'Cash available', value: cashEur, unit: 'money', display: f(cashEur, 'money'), noCompare: true, formula: 'Whop available balance (pending and reserve excluded), converted at today’s rate', sources: ['Whop balance'], ctx: 'pending ' + esc(f(model.fx.convert(raw.whop.pending, raw.whop.currency || 'USD', state.currency, today), 'money')) + (raw.whop.nextPayout ? ' · next payout ' + esc(raw.whop.nextPayout.date) : '') }),
     ];
 
     // charts cover at least 14 days so a single day still has context
@@ -447,6 +448,7 @@ import { renderSettings } from './pages/settings.js';
     else if (tab === 'cash') renderCash(ctx);
     else if (tab === 'ops') renderOps(ctx);
     else if (tab === 'goals') renderGoals(ctx);
+    else if (tab === 'backend') renderBackend(ctx);
     else if (tab === 'config') renderSettings(ctx);
     else soon(tab);
   }

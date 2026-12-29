@@ -79,6 +79,9 @@ export const DEFAULT_SETTINGS = {
   testMult: 3, // test budget: 3 × BE CPA
   minGrossMargin: 0.4, // pre-launch kill
   minBeCpaEur: 20, // below this BE CPA a product is "upsell only"
+  cashOnHandEur: 0, // bank balance outside Whop, entered by hand
+  payoutLagDays: 7, // days from ad spend until the sale's money is paid out by Whop
+  fulfilPerOrderEur: 0, // ShipBee cost per order; 0 = use the supplier price table
   fees: {
     // Whop (checked against account biz_EIFPfY6SCmtFSr fee schedule, Dec 2026)
     cardPct: 0.027, // AU card processing
