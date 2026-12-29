@@ -387,7 +387,6 @@ export async function loadLive(mcp, { tz, since, onProgress = () => {} }) {
   }
 
   for (const [name, note] of [
-    ['Exposcale', 'Not connected yet: no Exposcale connector in Claude.'],
     ['FX (ECB)', 'No rate feed in the page yet: base rates from Settings, overridable per day.'],
   ]) sources.push({ name, status: 'waiting', lastSync: now.toISOString(), note });
 
